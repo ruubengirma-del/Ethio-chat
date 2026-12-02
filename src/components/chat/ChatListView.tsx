@@ -17,6 +17,7 @@ import { isUserOnlineNow } from '../../lib/socialHelpers';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import {
   MessageSquare,
   Search,
@@ -42,7 +43,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
   onOpenUserSearch,
   onOpenCreateTeam
 }) => {
-  const { currentUser, allUsers, blockedIds, refreshDirectory } = useAuth();
+  const { currentUser, allUsers, blockedIds, nowTickMs, refreshDirectory } = useAuth();
   const { t } = useLanguage();
   const [myChats, setMyChats] = useState<ChatRoom[]>([]);
   const [joinedTeamIds, setJoinedTeamIds] = useState<string[]>([]);
@@ -407,11 +408,14 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
               const ids = [currentUser?.uid || '', user.userId].sort();
               const chatId = `chat_${ids[0]}_${ids[1]}`;
 
+              const online = isUserOnlineNow(user, nowTickMs);
+              const hideOnline = Boolean(user.hideOnlineStatus);
+
               return (
                 <div
                   key={user.userId}
                   onClick={() => onSelectChat(chatId, participant)}
-                  className="flex flex-col items-center gap-1.5 cursor-pointer shrink-0 group p-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-purple-950/30 transition-colors"
+                  className="flex flex-col items-center gap-1 cursor-pointer shrink-0 group p-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-purple-950/30 transition-colors"
                 >
                   <div className="relative w-12 h-12 rounded-full p-0.5 bg-gradient-to-tr from-[#7560DF] to-[#9E8CF8] group-hover:scale-105 transition-transform">
                     <img
@@ -419,17 +423,25 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                       alt={user.displayName}
                       className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#16132b]"
                     />
-                    {isUserOnlineNow(user) && (
-                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-                    )}
+                    <OnlineDot online={online} hidden={hideOnline} size="md" />
                   </div>
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 max-w-[74px] flex items-center justify-center gap-0.5">
                     <span className="truncate">{user.displayName.split(' ')[0]}</span>
                     <GoldVerifiedBadge userId={user.userId} size="xs" />
                   </span>
-                  <span className="text-[10px] text-slate-400 truncate w-16 text-center">
-                    @{user.username}
-                  </span>
+                  {!hideOnline ? (
+                    <span
+                      className={`text-[9px] font-bold truncate w-16 text-center ${
+                        online ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {online ? t('online') : t('offline')}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-400 truncate w-16 text-center">
+                      @{user.username}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -621,6 +633,8 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
             const isLastFromMe = chat.lastSenderId === currentUser?.uid;
             const unreadCount = currentUser ? Number(chat.unreadCounts?.[currentUser.uid] || 0) : 0;
             const recipient = getRecipientInfo(chat);
+            const online = isUserOnlineNow(recipient, nowTickMs);
+            const hideOnline = Boolean(recipient.hideOnlineStatus);
 
             return (
               <div
@@ -635,16 +649,15 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                       alt={recipient.displayName}
                       className="w-12 h-12 rounded-full object-cover ring-2 ring-slate-100 dark:ring-purple-900/30 group-hover:ring-[#7560DF] transition-all"
                     />
-                    {isUserOnlineNow(recipient) && (
-                      <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-                    )}
+                    <OnlineDot online={online} hidden={hideOnline} size="md" />
                   </div>
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-0.5 gap-2">
-                      <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors flex items-center gap-1 min-w-0">
+                      <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors flex items-center gap-1.5 min-w-0">
                         <span className="truncate">{recipient.displayName}</span>
                         <GoldVerifiedBadge userId={recipient.userId} size="xs" />
+                        <OnlineStatusPill online={online} hidden={hideOnline} compact />
                       </h4>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {unreadCount > 0 && (

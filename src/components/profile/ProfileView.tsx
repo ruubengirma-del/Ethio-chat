@@ -14,6 +14,7 @@ import { WarningAppealModal } from './WarningAppealModal';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
   UserPlus, 
@@ -62,6 +63,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     toggleHideOnlineStatus,
     updateUserProfileData,
     blockedIds,
+    nowTickMs,
     blockUser,
     unblockUser,
   } = useAuth();
@@ -292,18 +294,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const isMutualFriend = !isMe && isFollowing && isFollowedBy;
   const isBlocked = targetId ? blockedIds.has(targetId) : false;
   const isOnlineHidden = Boolean(profile.hideOnlineStatus);
-  const lastSeenVisibility = profile.lastSeenVisibility || 'everyone';
-  const canSeeLastSeen =
-    !isOnlineHidden &&
-    (lastSeenVisibility === 'everyone' ||
-      (lastSeenVisibility === 'followers' && (isMe || isFollowing || isFollowedBy)));
-  const isProfileOnline = canSeeLastSeen && isUserOnlineNow(profile);
-  const lastSeenText =
-    canSeeLastSeen && profile.lastSeenAt
-      ? isProfileOnline
-        ? t('online')
-        : formatLastSeen(profile.lastSeenAt)
-      : null;
+  const canSeeOnlineStatus = !isOnlineHidden;
+  const isProfileOnline = canSeeOnlineStatus && isUserOnlineNow(profile, nowTickMs);
+  const lastSeenText = canSeeOnlineStatus
+    ? isProfileOnline
+      ? t('online')
+      : profile.lastSeenAt
+      ? `${t('offline')} · ${formatLastSeen(profile.lastSeenAt, nowTickMs)}`
+      : t('offline')
+    : null;
 
   const formatJoinDate = (isoString?: string) => {
     if (!isoString) return 'Joined recently';
@@ -414,21 +413,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ring-4 ring-white dark:ring-[#16132b] shadow-xl bg-white"
             />
             {isMe ? (
-              <button
-                onClick={() => avatarInputRef.current?.click()}
-                disabled={isUpdatingAvatar}
-                className="absolute bottom-1 right-1 p-2 rounded-full bg-[#7560DF] hover:bg-[#624ec7] text-white shadow-lg border-2 border-white dark:border-[#16132b] transition-transform active:scale-95"
-                title={t('changePhoto')}
-              >
-                {isUpdatingAvatar ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Camera className="w-3.5 h-3.5" />
-                )}
-              </button>
-            ) : isProfileOnline ? (
-              <span className="absolute bottom-2 right-2 w-4 h-4 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-            ) : null}
+              <>
+                <OnlineDot
+                  online={isProfileOnline}
+                  hidden={isOnlineHidden}
+                  size="lg"
+                  positionClassName="top-1.5 right-1.5"
+                />
+                <button
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={isUpdatingAvatar}
+                  className="absolute bottom-1 right-1 p-2 rounded-full bg-[#7560DF] hover:bg-[#624ec7] text-white shadow-lg border-2 border-white dark:border-[#16132b] transition-transform active:scale-95"
+                  title={t('changePhoto')}
+                >
+                  {isUpdatingAvatar ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </>
+            ) : (
+              <OnlineDot
+                online={isProfileOnline}
+                hidden={isOnlineHidden}
+                size="lg"
+                positionClassName="bottom-2 right-2"
+              />
+            )}
           </div>
 
           <div className="flex items-center gap-2 pb-2 flex-wrap">
@@ -548,11 +560,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <span>{t('friendBadge')}</span>
               </span>
             )}
-            {isProfileOnline && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
-                {t('online')}
-              </span>
-            )}
+            <OnlineStatusPill online={isProfileOnline} hidden={isOnlineHidden} />
           </div>
           <p className="text-xs sm:text-sm font-semibold text-[#7560DF] dark:text-[#A798F8]">
             @{profile.username}
@@ -713,31 +721,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     : 'Not following anyone yet.'}
                 </div>
               ) : (
-                followListUsers.map((u) => (
-                  <button
-                    key={u.userId}
-                    onClick={() => {
-                      setFollowModalType(null);
-                      onViewProfile(u.userId);
-                    }}
-                    className="w-full p-2.5 rounded-2xl hover:bg-slate-50 dark:hover:bg-[#201c38] flex items-center gap-3 text-left transition-colors"
-                  >
-                    <img
-                      src={u.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.username}`}
-                      alt={u.displayName}
-                      className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-purple-900/50"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="font-bold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1">
-                        <span className="truncate">{u.displayName}</span>
-                        <GoldVerifiedBadge userId={u.userId} size="xs" />
-                      </p>
-                      <p className="text-xs text-[#7560DF] dark:text-[#A798F8] truncate">
-                        @{u.username}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                followListUsers.map((u) => {
+                  const uOnline = isUserOnlineNow(u, nowTickMs);
+                  const hideUOnline = Boolean(u.hideOnlineStatus);
+                  return (
+                    <button
+                      key={u.userId}
+                      onClick={() => {
+                        setFollowModalType(null);
+                        onViewProfile(u.userId);
+                      }}
+                      className="w-full p-2.5 rounded-2xl hover:bg-slate-50 dark:hover:bg-[#201c38] flex items-center gap-3 text-left transition-colors"
+                    >
+                      <div className="relative shrink-0">
+                        <img
+                          src={u.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.username}`}
+                          alt={u.displayName}
+                          className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-purple-900/50"
+                        />
+                        <OnlineDot online={uOnline} hidden={hideUOnline} size="sm" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1">
+                            <span className="truncate">{u.displayName}</span>
+                            <GoldVerifiedBadge userId={u.userId} size="xs" />
+                          </p>
+                          <OnlineStatusPill online={uOnline} hidden={hideUOnline} compact />
+                        </div>
+                        <p className="text-xs text-[#7560DF] dark:text-[#A798F8] truncate">
+                          @{u.username}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

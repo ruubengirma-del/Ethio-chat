@@ -44,6 +44,7 @@ import { EditPostModal } from './EditPostModal';
 import { ReportModal } from './ReportModal';
 import { MultiPhotoGalleryModal } from './MultiPhotoGalleryModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { useBackHandler } from '../../lib/backNavigation';
 
@@ -62,7 +63,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   onOpenGroup,
   highlighted = false,
 }) => {
-  const { currentUser, userProfile, allUsers, followingIds, followUser, unfollowUser } =
+  const { currentUser, userProfile, allUsers, followingIds, nowTickMs, followUser, unfollowUser } =
     useAuth();
   const { t } = useLanguage();
   const [hasLiked, setHasLiked] = useState<boolean>(false);
@@ -96,7 +97,8 @@ export const PostCard: React.FC<PostCardProps> = ({
   const canSeeViews = isVideoPost || isAuthor;
 
   const authorObj = allUsers.find((u) => u.userId === post.authorId);
-  const showAuthorOnline = isUserOnlineNow(authorObj);
+  const showAuthorOnline = isUserOnlineNow(authorObj, nowTickMs);
+  const hideAuthorOnline = Boolean(authorObj?.hideOnlineStatus);
 
   const previewPhotos = post.previewPhotos || [];
   const totalPhotosCount = post.totalPhotosCount || previewPhotos.length || 0;
@@ -381,9 +383,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                 alt={post.authorDisplayName}
                 className="w-11 h-11 rounded-full object-cover ring-2 ring-slate-100 dark:ring-purple-900/50 group-hover:ring-[#7560DF] transition-all"
               />
-              {showAuthorOnline && (
-                <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-              )}
+              <OnlineDot online={showAuthorOnline} hidden={hideAuthorOnline} size="md" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -432,6 +432,7 @@ export const PostCard: React.FC<PostCardProps> = ({
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap truncate">
                 <span>@{post.authorUsername}</span>
+                <OnlineStatusPill online={showAuthorOnline} hidden={hideAuthorOnline} compact />
                 {post.groupId && post.groupName && (
                   <button
                     type="button"
@@ -880,6 +881,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                     matched?.photoURL ||
                     liker.photoURL ||
                     `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`;
+                  const likerOnline = isUserOnlineNow(matched, nowTickMs);
+                  const hideLikerOnline = Boolean(matched?.hideOnlineStatus);
 
                   return (
                     <button
@@ -890,17 +893,21 @@ export const PostCard: React.FC<PostCardProps> = ({
                       }}
                       className="w-full p-2.5 rounded-2xl hover:bg-slate-50 dark:hover:bg-[#201c38] flex items-center gap-3 text-left transition-colors"
                     >
-                      <img
-                        src={photoURL}
-                        alt={displayName}
-                        className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-purple-900/50"
-                      />
+                      <div className="relative shrink-0">
+                        <img
+                          src={photoURL}
+                          alt={displayName}
+                          className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-purple-900/50"
+                        />
+                        <OnlineDot online={likerOnline} hidden={hideLikerOnline} size="sm" />
+                      </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
                             {displayName}
                           </p>
                           <GoldVerifiedBadge userId={liker.userId} size="xs" />
+                          <OnlineStatusPill online={likerOnline} hidden={hideLikerOnline} compact />
                         </div>
                         <p className="text-xs text-[#7560DF] dark:text-[#A798F8] truncate">
                           @{username}

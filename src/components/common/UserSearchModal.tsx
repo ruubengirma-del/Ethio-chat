@@ -15,12 +15,14 @@ import {
 import {
   isAudienceVisibleToUser,
   isPinnedAllUser,
+  isUserOnlineNow,
   searchUsersWithFallback,
   searchPostsWithFallback,
   sortUsersWithPinnedFirst
 } from '../../lib/socialHelpers';
 import { Post, UserProfile, ChatParticipant, SocialGroup } from '../../types';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
 import {
   Search,
   X,
@@ -61,6 +63,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     followingIds,
     followerIds,
     blockedIds,
+    nowTickMs,
     followUser,
     unfollowUser
   } = useAuth();
@@ -391,7 +394,11 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                     )}
                   </div>
 
-                  {postsToShow.map((post) => (
+                  {postsToShow.map((post) => {
+                    const postAuthor = allUsers.find((u) => u.userId === post.authorId);
+                    const authorOnline = isUserOnlineNow(postAuthor, nowTickMs);
+                    const hideAuthorOnline = Boolean(postAuthor?.hideOnlineStatus);
+                    return (
                     <div
                       key={post.postId}
                       onClick={() => {
@@ -406,18 +413,24 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <img
-                            src={
-                              post.authorPhotoURL ||
-                              `https://api.dicebear.com/7.x/bottts/svg?seed=${post.authorUsername}`
-                            }
-                            alt={post.authorDisplayName}
-                            className="w-8 h-8 rounded-full object-cover shrink-0"
-                          />
+                          <div className="relative shrink-0">
+                            <img
+                              src={
+                                post.authorPhotoURL ||
+                                `https://api.dicebear.com/7.x/bottts/svg?seed=${post.authorUsername}`
+                              }
+                              alt={post.authorDisplayName}
+                              className="w-8 h-8 rounded-full object-cover"
+                            />
+                            <OnlineDot online={authorOnline} hidden={hideAuthorOnline} size="xs" />
+                          </div>
                           <div className="min-w-0">
-                            <p className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                              {post.authorDisplayName}
-                            </p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                                {post.authorDisplayName}
+                              </p>
+                              <OnlineStatusPill online={authorOnline} hidden={hideAuthorOnline} compact />
+                            </div>
                             <p className="text-[11px] text-[#7560DF] dark:text-[#A798F8] truncate">
                               @{post.authorUsername}
                             </p>
@@ -450,7 +463,8 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                         />
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -473,6 +487,8 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                     const isFollowing = followingIds.has(user.userId);
                     const isFollowedBy = followerIds.has(user.userId);
                     const pinned = isPinnedAllUser(user);
+                    const online = isUserOnlineNow(user, nowTickMs);
+                    const hideOnline = Boolean(user.hideOnlineStatus);
 
                     return (
                       <div
@@ -490,20 +506,24 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                           }}
                           className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
                         >
-                          <img
-                            src={
-                              user.photoURL ||
-                              `https://api.dicebear.com/7.x/bottts/svg?seed=${user.username}`
-                            }
-                            alt={user.displayName}
-                            className="w-11 h-11 rounded-full object-cover ring-2 ring-[#7560DF]/20 shrink-0"
-                          />
+                          <div className="relative shrink-0">
+                            <img
+                              src={
+                                user.photoURL ||
+                                `https://api.dicebear.com/7.x/bottts/svg?seed=${user.username}`
+                              }
+                              alt={user.displayName}
+                              className="w-11 h-11 rounded-full object-cover ring-2 ring-[#7560DF]/20"
+                            />
+                            <OnlineDot online={online} hidden={hideOnline} size="md" />
+                          </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
                                 {user.displayName}
                               </h4>
                               <GoldVerifiedBadge userId={user.userId} size="xs" />
+                              <OnlineStatusPill online={online} hidden={hideOnline} compact />
                               {pinned && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold shrink-0">
                                   <Pin className="w-2.5 h-2.5" />

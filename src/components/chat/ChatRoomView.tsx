@@ -33,6 +33,7 @@ import { dispatchPushNotification } from '../../lib/pushNotifications';
 import { AudioRecorder } from './AudioRecorder';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
   ArrowLeft, 
@@ -100,6 +101,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     followUser,
     unfollowUser,
     blockedIds,
+    nowTickMs,
     blockUser,
     unblockUser,
   } = useAuth();
@@ -163,14 +165,14 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const targetReceiverId = isGroup ? chatId : (recipient?.userId || chatId);
 
   const recipientFullProfile = !isGroup && recipient ? allUsers.find((u) => u.userId === recipient.userId) : undefined;
-  const showRecipientOnline = isUserOnlineNow(recipientFullProfile);
-  const canSeeRecipientLastSeen =
-    !recipientFullProfile?.hideOnlineStatus &&
-    (recipientFullProfile?.lastSeenVisibility || 'everyone') !== 'nobody';
+  const hideRecipientOnline = Boolean(recipientFullProfile?.hideOnlineStatus);
+  const showRecipientOnline = isUserOnlineNow(recipientFullProfile, nowTickMs);
   const recipientStatusText = showRecipientOnline
     ? t('online')
-    : canSeeRecipientLastSeen && recipientFullProfile?.lastSeenAt
-    ? formatLastSeen(recipientFullProfile.lastSeenAt)
+    : !hideRecipientOnline && recipientFullProfile?.lastSeenAt
+    ? `${t('offline')} · ${formatLastSeen(recipientFullProfile.lastSeenAt, nowTickMs)}`
+    : !hideRecipientOnline
+    ? t('offline')
     : recipient
     ? `@${recipient.username}`
     : '';
@@ -1147,9 +1149,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   alt={recipient.displayName}
                   className="w-10 h-10 rounded-full object-cover ring-2 ring-slate-100 dark:ring-purple-900/40 group-hover:ring-[#7560DF]"
                 />
-                {showRecipientOnline && (
-                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-                )}
+                <OnlineDot online={showRecipientOnline} hidden={hideRecipientOnline} size="sm" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1 min-w-0">
@@ -1314,6 +1314,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             {groupMemberProfiles.map((m) => {
               const memberIsOwner = m.userId === liveGroupRoom?.createdBy;
               const memberIsAdmin = !memberIsOwner && groupAdminIds.includes(m.userId);
+              const memberProfile = 'lastSeenAt' in m ? m : null;
+              const memberOnline = isUserOnlineNow(memberProfile, nowTickMs);
+              const hideMemberOnline = 'hideOnlineStatus' in m ? Boolean(m.hideOnlineStatus) : false;
               return (
                 <div
                   key={m.userId}
@@ -1324,15 +1327,19 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                     onClick={() => onViewProfile(m.userId)}
                     className="flex items-center gap-2 min-w-0 flex-1 text-left"
                   >
-                    <img
-                      src={m.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${m.username}`}
-                      alt={m.displayName}
-                      className="w-7 h-7 rounded-full object-cover shrink-0"
-                    />
+                    <div className="relative shrink-0">
+                      <img
+                        src={m.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${m.username}`}
+                        alt={m.displayName}
+                        className="w-7 h-7 rounded-full object-cover"
+                      />
+                      <OnlineDot online={memberOnline} hidden={hideMemberOnline} size="xs" />
+                    </div>
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
                       {m.displayName}
                     </span>
                     <GoldVerifiedBadge userId={m.userId} size="xs" />
+                    <OnlineStatusPill online={memberOnline} hidden={hideMemberOnline} compact />
                     {memberIsOwner && (
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-extrabold shrink-0">
                         <Crown className="w-2.5 h-2.5" />
@@ -1371,16 +1378,22 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 Add more people to this group:
               </p>
               <div className="flex flex-wrap gap-2">
-                {usersNotInGroup.slice(0, 8).map((u) => (
-                  <button
-                    key={u.userId}
-                    onClick={() => handleAddMemberToGroup(u.userId)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#7560DF]/30 bg-[#7560DF]/10 text-[#7560DF] dark:text-[#B09EFC] text-xs font-semibold hover:bg-[#7560DF]/20"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{u.displayName}</span>
-                  </button>
-                ))}
+                {usersNotInGroup.slice(0, 8).map((u) => {
+                  const uOnline = isUserOnlineNow(u, nowTickMs);
+                  return (
+                    <button
+                      key={u.userId}
+                      onClick={() => handleAddMemberToGroup(u.userId)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#7560DF]/30 bg-[#7560DF]/10 text-[#7560DF] dark:text-[#B09EFC] text-xs font-semibold hover:bg-[#7560DF]/20"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {!u.hideOnlineStatus && (
+                        <span className={`w-1.5 h-1.5 rounded-full ${uOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                      )}
+                      <span>{u.displayName}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

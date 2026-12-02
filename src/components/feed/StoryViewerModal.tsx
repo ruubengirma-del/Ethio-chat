@@ -14,7 +14,8 @@ import {
   query,
   increment,
 } from 'firebase/firestore';
-import { createAppNotification, recordViewStat } from '../../lib/socialHelpers';
+import { createAppNotification, isUserOnlineNow, recordViewStat } from '../../lib/socialHelpers';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import { X, Send, Eye, ChevronLeft, ChevronRight, Trash2, Edit3 } from 'lucide-react';
 
@@ -45,7 +46,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onViewProfile,
   onEditStory,
 }) => {
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, allUsers, nowTickMs } = useAuth();
   const { t } = useLanguage();
   const [index, setIndex] = useState(initialIndex);
   const [replyText, setReplyText] = useState('');
@@ -57,6 +58,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const story = stories[index];
   const isOwner = Boolean(currentUser && story && currentUser.uid === story.authorId);
+  const storyAuthor = story ? allUsers.find((u) => u.userId === story.authorId) : undefined;
+  const storyAuthorOnline = isUserOnlineNow(storyAuthor, nowTickMs);
+  const hideStoryAuthorOnline = Boolean(storyAuthor?.hideOnlineStatus);
 
   useBackHandler(showViewersDrawer, () => setShowViewersDrawer(false));
   useBackHandler(Boolean(story && !showViewersDrawer), onClose);
@@ -285,19 +289,28 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               }}
               className="flex items-center gap-2.5 text-left min-w-0"
             >
-              <img
-                src={
-                  story.authorPhotoURL ||
-                  `https://api.dicebear.com/7.x/bottts/svg?seed=${story.authorUsername}`
-                }
-                alt={story.authorDisplayName}
-                className="w-9 h-9 rounded-full object-cover ring-2 ring-[#7560DF] shrink-0"
-              />
+              <div className="relative shrink-0">
+                <img
+                  src={
+                    story.authorPhotoURL ||
+                    `https://api.dicebear.com/7.x/bottts/svg?seed=${story.authorUsername}`
+                  }
+                  alt={story.authorDisplayName}
+                  className="w-9 h-9 rounded-full object-cover ring-2 ring-[#7560DF]"
+                />
+                <OnlineDot
+                  online={storyAuthorOnline}
+                  hidden={hideStoryAuthorOnline}
+                  size="sm"
+                  borderClassName="border-2 border-slate-900"
+                />
+              </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <p className="text-sm font-bold text-white leading-tight truncate">
                     {story.authorDisplayName}
                   </p>
+                  <OnlineStatusPill online={storyAuthorOnline} hidden={hideStoryAuthorOnline} compact />
                   {story.editedAt && <span className="text-[10px] text-white/60">(edited)</span>}
                 </div>
                 <p className="text-[11px] text-white/70 truncate">@{story.authorUsername}</p>
@@ -432,32 +445,48 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                     No one has viewed this story yet.
                   </p>
                 ) : (
-                  viewsList.map((v) => (
-                    <button
-                      key={v.viewerId}
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onViewProfile(v.viewerId);
-                      }}
-                      className="w-full p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 flex items-center gap-3 text-left transition-colors"
-                    >
-                      <img
-                        src={
-                          v.viewerPhotoURL ||
-                          `https://api.dicebear.com/7.x/bottts/svg?seed=${v.viewerUsername}`
-                        }
-                        alt={v.viewerDisplayName}
-                        className="w-10 h-10 rounded-full object-cover ring-1 ring-white/20 shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-bold text-white truncate">
-                          {v.reactionEmoji ? `${v.reactionEmoji} ${v.viewerDisplayName}` : v.viewerDisplayName}
-                        </p>
-                        <p className="text-[11px] text-white/60 truncate">@{v.viewerUsername}</p>
-                      </div>
-                    </button>
-                  ))
+                  viewsList.map((v) => {
+                    const viewerUser = allUsers.find((u) => u.userId === v.viewerId);
+                    const viewerOnline = isUserOnlineNow(viewerUser, nowTickMs);
+                    const hideViewerOnline = Boolean(viewerUser?.hideOnlineStatus);
+                    return (
+                      <button
+                        key={v.viewerId}
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onViewProfile(v.viewerId);
+                        }}
+                        className="w-full p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 flex items-center gap-3 text-left transition-colors"
+                      >
+                        <div className="relative shrink-0">
+                          <img
+                            src={
+                              v.viewerPhotoURL ||
+                              `https://api.dicebear.com/7.x/bottts/svg?seed=${v.viewerUsername}`
+                            }
+                            alt={v.viewerDisplayName}
+                            className="w-10 h-10 rounded-full object-cover ring-1 ring-white/20"
+                          />
+                          <OnlineDot
+                            online={viewerOnline}
+                            hidden={hideViewerOnline}
+                            size="sm"
+                            borderClassName="border-2 border-slate-950"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-sm font-bold text-white truncate">
+                              {v.reactionEmoji ? `${v.reactionEmoji} ${v.viewerDisplayName}` : v.viewerDisplayName}
+                            </p>
+                            <OnlineStatusPill online={viewerOnline} hidden={hideViewerOnline} compact />
+                          </div>
+                          <p className="text-[11px] text-white/60 truncate">@{v.viewerUsername}</p>
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>

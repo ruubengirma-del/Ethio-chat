@@ -37,6 +37,20 @@ interface AuthModalProps {
 type ForgotStep = 'email' | 'code' | 'new_password';
 type SignupStep = 'details' | 'code';
 
+function decodeJwtEmail(idToken?: string): string {
+  if (!idToken) return '';
+  try {
+    const parts = idToken.split('.');
+    if (parts.length < 2) return '';
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(base64);
+    const parsed = JSON.parse(json) as { email?: unknown };
+    return typeof parsed.email === 'string' ? parsed.email.trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const {
     signIn,
@@ -102,6 +116,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      setLoading(false);
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setShowGoogleChooser(false);
       return;
     }
 
@@ -111,15 +129,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       clearPendingSignupFlow();
       setMode('signin');
       setSignupStep('details');
+      setForgotStep('email');
+      setRestoredSignupFromStorage(false);
       setEmail(pendingReauth.email);
       setPassword('');
+      setVerificationCode('');
       setErrorMsg(null);
       setSuccessMsg(null);
+      setLoading(false);
       return;
     }
 
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
+
+      // When opening via "Add Account" (already logged into an active session),
+      // always start with a completely clean Sign In / Sign Up form instead of old inputs or stale OTP storage.
+      if (currentUser) {
+        setMode('signin');
+        setSignupStep('details');
+        setForgotStep('email');
+        setRestoredSignupFromStorage(false);
+        setUsername('');
+        setUsernameStatus('idle');
+        setDisplayName('');
+        setEmail('');
+        setPassword('');
+        setVerificationCode('');
+        setResetToken('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setShowFirebaseResetBackup(false);
+        setErrorMsg(null);
+        setSuccessMsg(null);
+        setLoading(false);
+        setShowGoogleChooser(false);
+        return;
+      }
+
       const pendingSignup = readPendingSignupFlow();
       if (pendingSignup) {
         setMode('signup');
@@ -151,9 +198,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             ? 'Code verified! Enter your new password below.'
             : `Enter the 6-digit verification code sent to ${pending.email}.`
         );
+        return;
       }
+
+      setMode('signin');
+      setSignupStep('details');
+      setForgotStep('email');
+      setRestoredSignupFromStorage(false);
+      setUsername('');
+      setDisplayName('');
+      setEmail('');
+      setPassword('');
+      setVerificationCode('');
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setLoading(false);
     }
-  }, [isOpen, pendingReauth, t]);
+  }, [isOpen, pendingReauth, currentUser, t]);
 
   useEffect(() => {
     if (!isOpen || mode !== 'signup') {
@@ -357,11 +418,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   };
 
   const handleGoogleError = (err: any) => {
+    const code = String(err?.code || '');
     let msg = err?.message || 'Google sign-in was cancelled';
     if (msg.includes('DEVICE_ACCOUNT_LIMIT_REACHED')) {
       msg = t('deviceAccountLimitReached');
     } else if (msg.includes('EMAIL_ALREADY_IN_USE') || msg.includes('auth/email-already-in-use')) {
       msg = t('emailAlreadyInUse');
+    } else if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+      msg = 'Popup was blocked. Please allow popups or tap the Google button above / use Email & Password.';
+    } else if (code === 'auth/popup-closed-by-user' || msg.includes('auth/popup-closed-by-user')) {
+      msg = 'Google sign-in window was closed before completing.';
     }
     setErrorMsg(msg);
   };
@@ -401,6 +467,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       // 1. Trigger in-app Google One Tap / FedCM chooser directly inside the app
       const res = await promptInAppGoogleChooser();
       if (res.status === 'credential') {
+        const pickedEmail = decodeJwtEmail(res.idToken);
+        const activeEmail = (currentUser?.email || '').trim().toLowerCase();
+        // When adding a second account, if One Tap auto-picked the active account, open the chooser sheet instead
+        if (currentUser && activeEmail && pickedEmail === activeEmail) {
+          setShowGoogleChooser(true);
+          return;
+        }
         try {
           await signInWithGoogleCredential(res.idToken);
           return;
@@ -411,6 +484,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         }
       }
       if (res.status === 'dismissed') {
+        if (currentUser) {
+          setShowGoogleChooser(true);
+        }
         return;
       }
       // 2. Fallback: open in-app Google Account Sheet (saved emails + embedded GIS button + account picker)
@@ -441,8 +517,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-300">
-      <div className="relative bg-white dark:bg-[#16132b] w-full max-w-md rounded-3xl shadow-2xl border border-slate-100 dark:border-purple-950/60 overflow-hidden flex flex-col max-h-[95vh] overflow-y-auto">
+    <div
+      onClick={() => {
+        if (onClose && !showGoogleChooser) {
+          clearPendingForgotPwFlow();
+          clearPendingSignupFlow();
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-300"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative bg-white dark:bg-[#16132b] w-full max-w-md rounded-3xl shadow-2xl border border-slate-100 dark:border-purple-950/60 overflow-hidden flex flex-col max-h-[95vh] overflow-y-auto"
+      >
         {onClose && (
           <button
             type="button"
@@ -471,11 +559,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
             />
           </div>
 
+          {currentUser && onClose && !pendingReauth && (
+            <span className="mb-1.5 px-2.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold uppercase tracking-wider">
+              Add Another Account
+            </span>
+          )}
+
           <h1 className="text-xl font-black tracking-tight text-slate-900 dark:text-white">
             ETHIO CHAT
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 max-w-xs font-medium">
-            Modern Ethiopian Social Media & Real-Time Messenger
+            {currentUser && onClose && !pendingReauth
+              ? 'Sign in or create another Ethio Chat account on this device'
+              : 'Modern Ethiopian Social Media & Real-Time Messenger'}
           </p>
 
           {mode !== 'forgot' && (
@@ -1037,7 +1133,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
               {/* Embedded Google Identity Services personalized chooser button */}
               <div
                 ref={gisButtonRef}
-                className={gisButtonMounted ? 'flex justify-center pt-1' : 'hidden'}
+                className={
+                  gisButtonMounted
+                    ? 'w-full flex justify-center pt-1 min-h-[44px]'
+                    : 'w-full flex justify-center pt-1 min-h-[44px] opacity-0 pointer-events-none'
+                }
               />
 
               <button

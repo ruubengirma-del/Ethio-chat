@@ -2,9 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppNotification } from '../../types';
-import { toNotificationMillis } from '../../lib/socialHelpers';
+import { isUserOnlineNow, toNotificationMillis } from '../../lib/socialHelpers';
 import { isPushEnvironmentSupported, registerAndSyncPushToken } from '../../lib/pushNotifications';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
 import {
   X,
   Bell,
@@ -37,6 +38,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const {
     currentUser,
     allUsers,
+    nowTickMs,
     notifications,
     unreadNotificationsCount,
     markNotificationRead,
@@ -214,6 +216,8 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                 n.actorPhotoURL ||
                 matchedActor?.photoURL ||
                 `https://api.dicebear.com/7.x/bottts/svg?seed=${actorUsername}`;
+              const actorOnline = isUserOnlineNow(matchedActor, nowTickMs);
+              const hideActorOnline = Boolean(matchedActor?.hideOnlineStatus);
 
               return (
                 <button
@@ -233,6 +237,12 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                         !n.read ? 'ring-2 ring-[#7560DF]' : ''
                       }`}
                     />
+                    <OnlineDot
+                      online={actorOnline}
+                      hidden={hideActorOnline}
+                      size="xs"
+                      positionClassName="top-0 right-0"
+                    />
                     <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-white dark:bg-[#16132b] flex items-center justify-center shadow">
                       {getIcon(n.type)}
                     </span>
@@ -245,6 +255,14 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                         {resolvedActorId && <GoldVerifiedBadge userId={resolvedActorId} size="xs" />}
                       </span>{' '}
                       <span className="text-slate-500 dark:text-slate-400">(@{actorUsername})</span>{' '}
+                      {matchedActor && (
+                        <OnlineStatusPill
+                          online={actorOnline}
+                          hidden={hideActorOnline}
+                          compact
+                          className="align-middle mr-1"
+                        />
+                      )}
                       <span className={!n.read ? 'font-semibold text-slate-900 dark:text-white' : ''}>
                         {getLabel(n)}
                       </span>

@@ -29,13 +29,15 @@ import {
   REACTION_EMOJIS_8,
   saveMediaToDevice,
   saveTextToDevice,
-  createAppNotification
+  createAppNotification,
+  isUserOnlineNow
 } from '../../lib/socialHelpers';
 import { AudioRecorder } from './AudioRecorder';
 import { TeamLiveStageModal } from './TeamLiveStageModal';
 import { primeMediaStream } from '../../lib/mediaPermissions';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   ArrowLeft,
@@ -92,7 +94,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   onBack,
   onViewProfile,
 }) => {
-  const { userProfile, allUsers } = useAuth();
+  const { userProfile, allUsers, nowTickMs } = useAuth();
   const { t } = useLanguage();
 
   const [liveTeam, setLiveTeam] = useState<Team>(team);
@@ -1123,6 +1125,9 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
             {members.map((m) => {
               const memberIsOwner = m.userId === liveTeam.ownerId;
               const memberIsAdmin = !memberIsOwner && m.role === 'admin';
+              const matchedUser = allUsers.find((u) => u.userId === m.userId);
+              const memberOnline = isUserOnlineNow(matchedUser, nowTickMs);
+              const hideMemberOnline = Boolean(matchedUser?.hideOnlineStatus);
               return (
                 <div
                   key={m.userId}
@@ -1133,15 +1138,19 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                     onClick={() => onViewProfile(m.userId)}
                     className="flex items-center gap-2 min-w-0 flex-1 text-left"
                   >
-                    <img
-                      src={m.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${m.username}`}
-                      alt={m.displayName}
-                      className="w-7 h-7 rounded-full object-cover shrink-0"
-                    />
+                    <div className="relative shrink-0">
+                      <img
+                        src={m.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${m.username}`}
+                        alt={m.displayName}
+                        className="w-7 h-7 rounded-full object-cover"
+                      />
+                      <OnlineDot online={memberOnline} hidden={hideMemberOnline} size="xs" />
+                    </div>
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
                       {m.displayName}
                     </span>
                     <GoldVerifiedBadge userId={m.userId} size="xs" />
+                    <OnlineStatusPill online={memberOnline} hidden={hideMemberOnline} compact />
                     {memberIsOwner && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-extrabold shrink-0">
                         Owner
@@ -1194,17 +1203,23 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                 />
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {usersAvailableToAdd.map((u) => (
-                  <button
-                    key={u.userId}
-                    type="button"
-                    onClick={() => handleAddUserToTeam(u)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7560DF]/10 text-[#7560DF] dark:text-[#B09EFC] text-xs font-semibold hover:bg-[#7560DF]/20"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{u.displayName}</span>
-                  </button>
-                ))}
+                {usersAvailableToAdd.map((u) => {
+                  const uOnline = isUserOnlineNow(u, nowTickMs);
+                  return (
+                    <button
+                      key={u.userId}
+                      type="button"
+                      onClick={() => handleAddUserToTeam(u)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#7560DF]/10 text-[#7560DF] dark:text-[#B09EFC] text-xs font-semibold hover:bg-[#7560DF]/20"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {!u.hideOnlineStatus && (
+                        <span className={`w-1.5 h-1.5 rounded-full ${uOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                      )}
+                      <span>{u.displayName}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1232,6 +1247,9 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
               ([, uids]) => Array.isArray(uids) && uids.length > 0
             );
 
+            const senderProfile = !isMine ? allUsers.find((u) => u.userId === msg.senderId) : undefined;
+            const senderOnline = isUserOnlineNow(senderProfile, nowTickMs);
+
             return (
               <div key={msg.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                 {!isMine && (
@@ -1240,6 +1258,12 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                     onClick={() => onViewProfile(msg.senderId)}
                     className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] mb-0.5 ml-1 hover:underline"
                   >
+                    {!senderProfile?.hideOnlineStatus && (
+                      <span
+                        title={senderOnline ? t('online') : t('offline')}
+                        className={`w-2 h-2 rounded-full ${senderOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                      />
+                    )}
                     <span>{msg.senderDisplayName}</span>
                     <GoldVerifiedBadge userId={msg.senderId} size="xs" />
                   </button>

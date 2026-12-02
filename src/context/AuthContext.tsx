@@ -177,6 +177,7 @@ interface AuthContextType {
   followerIds: Set<string>;
   incomingFollowRecords: FollowRecord[];
   allUsers: UserProfile[];
+  nowTickMs: number;
   // Switch / Add Account
   savedAccounts: SavedAccount[];
   isAddingAccount: boolean;
@@ -415,6 +416,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           followersCount: 0,
           followingCount: 0,
           hideOnlineStatus: false,
+          lastSeenAt: new Date().toISOString(),
           profileViewsCount: 0,
           createdAt: new Date().toISOString()
         };
@@ -1194,10 +1196,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (prof.passwordVersion) {
           storePasswordVersion(cred.user.uid, prof.passwordVersion);
         }
-        if (authEmail && prof.email && prof.email.trim().toLowerCase() !== authEmail) {
+        const nowIso = new Date().toISOString();
+        const emailChanged = Boolean(authEmail && prof.email && prof.email.trim().toLowerCase() !== authEmail);
+        if (emailChanged || !prof.hideOnlineStatus) {
           await updateDoc(doc(db, 'users', cred.user.uid), {
-            email: authEmail,
-            updatedAt: new Date().toISOString(),
+            ...(emailChanged ? { email: authEmail, updatedAt: nowIso } : {}),
+            ...(!prof.hideOnlineStatus ? { lastSeenAt: nowIso } : {}),
           }).catch(() => {});
         }
         if (prof.username && /^[a-z0-9_]{3,30}$/.test(prof.username.trim().toLowerCase())) {
@@ -1465,6 +1469,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         followersCount: 0,
         followingCount: 0,
         hideOnlineStatus: false,
+        lastSeenAt: new Date().toISOString(),
         profileViewsCount: 0,
         createdAt: new Date().toISOString()
       };
@@ -1544,6 +1549,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         followersCount: 0,
         followingCount: 0,
         hideOnlineStatus: false,
+        lastSeenAt: new Date().toISOString(),
         profileViewsCount: 0,
         createdAt: new Date().toISOString()
       };
@@ -1566,6 +1572,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existingProf = snap.data() as UserProfile;
       if (existingProf.passwordVersion) {
         storePasswordVersion(fbUser.uid, existingProf.passwordVersion);
+      }
+      if (!existingProf.hideOnlineStatus) {
+        await updateDoc(userDocRef, {
+          lastSeenAt: new Date().toISOString(),
+        }).catch(() => {});
       }
       if (existingProf?.username && /^[a-z0-9_]{3,30}$/.test(existingProf.username.trim().toLowerCase())) {
         await claimUsernameLock(existingProf.username, fbUser.uid).catch(() => {});
@@ -1953,8 +1964,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // 3. Ensure current Firebase session is safely backed up to the vault before switching away
-    if (auth.currentUser) {
+    // 3. Mark the outgoing account offline immediately & back up its session before switching away
+    if (auth.currentUser && auth.currentUser.uid !== account.uid) {
+      const outgoingUid = auth.currentUser.uid;
+      const offlineIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      await Promise.race([
+        updateDoc(doc(db, 'users', outgoingUid), { lastSeenAt: offlineIso }).catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 600)),
+      ]);
+      try {
+        fetch('/api/presence/offline', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid: outgoingUid,
+            idToken: latestIdTokenRef.current || undefined,
+          }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
       await backupCurrentFirebaseSession(auth.currentUser).catch(() => {});
     }
 
@@ -2542,9 +2570,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         followerIds,
         incomingFollowRecords,
         allUsers,
+        nowTickMs,
         savedAccounts,
         isAddingAccount,
-        openAddAccount: () => setIsAddingAccount(true),
+        openAddAccount: () => {
+          if (auth.currentUser) {
+            backupCurrentFirebaseSession(auth.currentUser).catch(() => {});
+          }
+          setPendingReauth(null);
+          setIsAddingAccount(true);
+        },
         closeAddAccount: () => setIsAddingAccount(false),
         switchSavedAccount,
         removeSavedAccount,

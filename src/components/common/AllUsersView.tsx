@@ -8,6 +8,7 @@ import { ChatParticipant, SocialGroup, UserProfile } from '../../types';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from './PullToRefreshBanner';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   Users,
@@ -41,6 +42,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     followingIds,
     followerIds,
     blockedIds,
+    nowTickMs,
     followUser,
     unfollowUser,
     refreshDirectory,
@@ -110,7 +112,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
 
   // Users in your network (Added / Following OR Follow-back) who are currently online
   const onlineNetworkUsers = sortedAllUsers.filter(
-    (u) => (followingIds.has(u.userId) || followerIds.has(u.userId)) && isUserOnlineNow(u)
+    (u) => (followingIds.has(u.userId) || followerIds.has(u.userId)) && isUserOnlineNow(u, nowTickMs)
   );
 
   // Pending Follow Back requests (people who added you that you haven't added back yet)
@@ -432,7 +434,8 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
             displayedUsers.map((user: UserProfile) => {
               const isFollowing = followingIds.has(user.userId);
               const isFollowedBy = followerIds.has(user.userId);
-              const online = isUserOnlineNow(user);
+              const online = isUserOnlineNow(user, nowTickMs);
+              const hideOnline = Boolean(user.hideOnlineStatus);
               const pinned = isPinnedAllUser(user);
 
               return (
@@ -454,9 +457,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                         alt={user.displayName}
                         className="w-12 h-12 rounded-full object-cover ring-2 ring-[#7560DF]/20"
                       />
-                      {online && (
-                        <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
-                      )}
+                      <OnlineDot online={online} hidden={hideOnline} size="md" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -464,6 +465,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                           {user.displayName}
                         </h4>
                         <GoldVerifiedBadge userId={user.userId} size="xs" />
+                        <OnlineStatusPill online={online} hidden={hideOnline} compact />
                         {pinned && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold shrink-0">
                             <Pin className="w-2.5 h-2.5" />
@@ -474,8 +476,8 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                       <p className="text-xs text-[#7560DF] dark:text-[#A798F8] font-medium truncate">
                         @{user.username}
                       </p>
-                      <p className="text-[10px] text-slate-400 truncate">
-                        {online ? 'Online now' : formatJoined(user.createdAt)}
+                      <p className={`text-[10px] truncate ${online ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-slate-400'}`}>
+                        {online ? 'Online now' : `${t('offline')} · ${formatJoined(user.createdAt)}`}
                       </p>
                     </div>
                   </div>

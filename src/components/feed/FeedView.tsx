@@ -13,12 +13,13 @@ import {
   getDocsFromServer
 } from 'firebase/firestore';
 import { Post, Story } from '../../types';
-import { isAudienceVisibleToUser } from '../../lib/socialHelpers';
+import { isAudienceVisibleToUser, isUserOnlineNow } from '../../lib/socialHelpers';
 import { PostCard } from './PostCard';
 import { CreatePostModal } from './CreatePostModal';
 import { CommentsModal } from './CommentsModal';
 import { CreateStoryModal } from './CreateStoryModal';
 import { StoryViewerModal } from './StoryViewerModal';
+import { OnlineDot } from '../common/OnlineStatusBadge';
 import { 
   Plus, 
   Image as ImageIcon, 
@@ -54,7 +55,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onMarkHomeSeen,
   externalRefreshSignal = 0,
 }) => {
-  const { userProfile, currentUser, blockedIds } = useAuth();
+  const { userProfile, currentUser, allUsers, blockedIds, nowTickMs } = useAuth();
   const { t } = useLanguage();
   const [posts, setPosts] = useState<Post[]>([]);
   const [stories, setStories] = useState<Story[]>([]);
@@ -431,28 +432,39 @@ export const FeedView: React.FC<FeedViewProps> = ({
           </div>
 
           {/* Active Stories */}
-          {visibleStories.map((st, idx) => (
-            <div
-              key={st.storyId}
-              onClick={() => setViewingStoryIndex(idx)}
-              className="flex flex-col items-center gap-1 cursor-pointer shrink-0 group"
-              title={`View ${st.authorDisplayName}'s story`}
-            >
-              <div className="relative w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-rose-500 via-[#7560DF] to-amber-400 group-hover:scale-105 transition-transform">
-                <img
-                  src={st.authorPhotoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${st.authorUsername}`}
-                  alt={st.authorDisplayName}
-                  className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#16132b]"
-                />
-                <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded-full bg-[#7560DF] text-white text-[8px] font-bold uppercase">
-                  Story
+          {visibleStories.map((st, idx) => {
+            const storyAuthor = allUsers.find((u) => u.userId === st.authorId);
+            const storyOnline = isUserOnlineNow(storyAuthor, nowTickMs);
+            const hideStoryOnline = Boolean(storyAuthor?.hideOnlineStatus);
+            return (
+              <div
+                key={st.storyId}
+                onClick={() => setViewingStoryIndex(idx)}
+                className="flex flex-col items-center gap-1 cursor-pointer shrink-0 group"
+                title={`View ${st.authorDisplayName}'s story`}
+              >
+                <div className="relative w-14 h-14 rounded-full p-0.5 bg-gradient-to-tr from-rose-500 via-[#7560DF] to-amber-400 group-hover:scale-105 transition-transform">
+                  <img
+                    src={st.authorPhotoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${st.authorUsername}`}
+                    alt={st.authorDisplayName}
+                    className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#16132b]"
+                  />
+                  <OnlineDot
+                    online={storyOnline}
+                    hidden={hideStoryOnline}
+                    size="sm"
+                    positionClassName="top-0 right-0"
+                  />
+                  <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded-full bg-[#7560DF] text-white text-[8px] font-bold uppercase">
+                    Story
+                  </span>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate w-14 text-center">
+                  {st.authorId === currentUser?.uid ? 'Your Story' : st.authorDisplayName.split(' ')[0]}
                 </span>
               </div>
-              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate w-14 text-center">
-                {st.authorId === currentUser?.uid ? 'Your Story' : st.authorDisplayName.split(' ')[0]}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -460,12 +472,21 @@ export const FeedView: React.FC<FeedViewProps> = ({
       <div className="bg-white dark:bg-[#16132b] rounded-3xl p-4 border border-slate-200/80 dark:border-purple-950/40 shadow-sm space-y-3">
         <div className="flex items-center gap-3">
           {userProfile && (
-            <img
-              src={userProfile.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${userProfile.username}`}
-              alt={userProfile.displayName}
-              className="w-10 h-10 rounded-full object-cover ring-2 ring-[#7560DF]/30 cursor-pointer"
+            <div
               onClick={() => onViewProfile(userProfile.userId)}
-            />
+              className="relative shrink-0 cursor-pointer"
+            >
+              <img
+                src={userProfile.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${userProfile.username}`}
+                alt={userProfile.displayName}
+                className="w-10 h-10 rounded-full object-cover ring-2 ring-[#7560DF]/30"
+              />
+              <OnlineDot
+                online={isUserOnlineNow(userProfile, nowTickMs)}
+                hidden={Boolean(userProfile.hideOnlineStatus)}
+                size="sm"
+              />
+            </div>
           )}
           <button
             onClick={() => setIsCreateModalOpen(true)}

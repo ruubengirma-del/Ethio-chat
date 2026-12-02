@@ -524,20 +524,23 @@ export function getClientDeviceDetails(): { deviceName: string; platform: string
   };
 }
 
-export function isUserOnlineNow(user?: Pick<UserProfile, 'hideOnlineStatus' | 'lastSeenAt'> | null): boolean {
+export function isUserOnlineNow(
+  user?: Pick<UserProfile, 'hideOnlineStatus' | 'lastSeenAt'> | null,
+  nowMs: number = Date.now()
+): boolean {
   if (!user || user.hideOnlineStatus || !user.lastSeenAt) return false;
   const seenMs = new Date(user.lastSeenAt).getTime();
   if (!Number.isFinite(seenMs)) return false;
-  const diffMs = Date.now() - seenMs;
+  const diffMs = nowMs - seenMs;
   return diffMs >= -15 * 1000 && diffMs < 45 * 1000;
 }
 
-export function formatLastSeen(isoString?: string): string {
-  if (!isoString) return 'Last seen recently';
+export function formatLastSeen(isoString?: string, nowMs: number = Date.now()): string {
+  if (!isoString) return 'Offline';
   try {
     const date = new Date(isoString);
-    if (!Number.isFinite(date.getTime())) return 'Last seen recently';
-    const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+    if (!Number.isFinite(date.getTime())) return 'Offline';
+    const diffSec = Math.floor((nowMs - date.getTime()) / 1000);
     if (diffSec >= -15 && diffSec < 45) return 'Online now';
     if (diffSec < 60) return 'Last seen just now';
     if (diffSec < 3600) return `Last seen ${Math.max(1, Math.floor(diffSec / 60))}m ago`;
@@ -546,7 +549,7 @@ export function formatLastSeen(isoString?: string): string {
     }
     return `Last seen ${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   } catch {
-    return 'Last seen recently';
+    return 'Offline';
   }
 }
 

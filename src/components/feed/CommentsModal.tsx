@@ -20,12 +20,14 @@ import {
   dispatchMentionNotifications,
   extractMentionedUsers,
   extractMentionUsernames,
+  isUserOnlineNow,
   REACTION_EMOJIS_8,
 } from '../../lib/socialHelpers';
 import { dispatchPushNotification } from '../../lib/pushNotifications';
 import { useBackHandler } from '../../lib/backNavigation';
 import { AudioRecorder } from '../chat/AudioRecorder';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { 
   X, 
   Send, 
@@ -57,7 +59,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
   highlightedCommentId,
   onClearHighlightedComment,
 }) => {
-  const { userProfile, allUsers } = useAuth();
+  const { userProfile, allUsers, nowTickMs } = useAuth();
   const { t } = useLanguage();
   const [comments, setComments] = useState<Comment[]>([]);
   const [newComment, setNewComment] = useState('');
@@ -476,6 +478,9 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
     const totalReactions = reactionEntries.reduce((sum, [, uids]) => sum + uids.length, 0);
     const pickerOpen = openPickerCommentId === comment.commentId;
     const isHighlighted = activeHighlightId === comment.commentId;
+    const authorProfile = allUsers.find((u) => u.userId === comment.authorId);
+    const authorOnline = isUserOnlineNow(authorProfile, nowTickMs);
+    const hideAuthorOnline = Boolean(authorProfile?.hideOnlineStatus);
 
     return (
       <div
@@ -495,12 +500,17 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               onViewProfile(comment.authorId);
             }
           }}
-          className="shrink-0"
+          className="relative shrink-0"
         >
           <img
             src={comment.authorPhotoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${comment.authorUsername}`}
             alt={comment.authorDisplayName}
             className={`${isNested ? 'w-6 h-6' : 'w-8 h-8'} rounded-full object-cover ring-1 ring-slate-200 dark:ring-purple-900/40 hover:ring-[#7560DF] transition-all`}
+          />
+          <OnlineDot
+            online={authorOnline}
+            hidden={hideAuthorOnline}
+            size={isNested ? 'xs' : 'sm'}
           />
         </button>
         <div className="flex-1 min-w-0">
@@ -522,6 +532,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               <span className="text-[11px] text-[#7560DF] dark:text-[#A798F8] font-medium">
                 @{comment.authorUsername}
               </span>
+              <OnlineStatusPill online={authorOnline} hidden={hideAuthorOnline} compact />
             </button>
 
             {comment.replyToUsername && (
@@ -717,25 +728,33 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
         {/* @Mention Autocomplete Popup */}
         {mentionCandidates.length > 0 && !post.commentsDisabled && (
           <div className="mx-4 mb-1 rounded-2xl border border-slate-200 dark:border-purple-900/50 bg-white dark:bg-[#1f1b38] shadow-lg overflow-hidden">
-            {mentionCandidates.map((u) => (
-              <button
-                key={u.userId}
-                type="button"
-                onClick={() => insertMention(u.username)}
-                className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#7560DF]/10 text-left text-xs"
-              >
-                <img
-                  src={u.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.username}`}
-                  alt={u.displayName}
-                  className="w-6 h-6 rounded-full object-cover"
-                />
-                <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                  <span>{u.displayName}</span>
-                  <GoldVerifiedBadge userId={u.userId} size="xs" />
-                </span>
-                <span className="text-slate-400">@{u.username}</span>
-              </button>
-            ))}
+            {mentionCandidates.map((u) => {
+              const uOnline = isUserOnlineNow(u, nowTickMs);
+              const hideUOnline = Boolean(u.hideOnlineStatus);
+              return (
+                <button
+                  key={u.userId}
+                  type="button"
+                  onClick={() => insertMention(u.username)}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-[#7560DF]/10 text-left text-xs"
+                >
+                  <div className="relative shrink-0">
+                    <img
+                      src={u.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${u.username}`}
+                      alt={u.displayName}
+                      className="w-6 h-6 rounded-full object-cover"
+                    />
+                    <OnlineDot online={uOnline} hidden={hideUOnline} size="xs" />
+                  </div>
+                  <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
+                    <span>{u.displayName}</span>
+                    <GoldVerifiedBadge userId={u.userId} size="xs" />
+                  </span>
+                  <span className="text-slate-400">@{u.username}</span>
+                  <OnlineStatusPill online={uOnline} hidden={hideUOnline} compact className="ml-auto" />
+                </button>
+              );
+            })}
           </div>
         )}
 
