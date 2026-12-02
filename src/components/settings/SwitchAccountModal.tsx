@@ -22,18 +22,19 @@ export const SwitchAccountModal: React.FC<SwitchAccountModalProps> = ({ isOpen, 
     allUsers,
     nowTickMs,
     savedAccounts,
+    isAddingAccount,
     switchSavedAccount,
     removeSavedAccount,
     openAddAccount,
   } = useAuth();
   const { t } = useLanguage();
 
-  if (!isOpen) return null;
+  if (!isOpen || isAddingAccount) return null;
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -135,11 +136,13 @@ export const SwitchAccountModal: React.FC<SwitchAccountModalProps> = ({ isOpen, 
         <div className="px-5 py-4 border-t border-slate-100 dark:border-purple-950/40 bg-white dark:bg-[#16132b] shrink-0">
           <button
             type="button"
-            onClick={() => {
-              onClose();
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
               openAddAccount();
+              onClose();
             }}
-            className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-[#7560DF]/25 flex items-center justify-center gap-2 transition-all"
+            className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-[#7560DF]/25 flex items-center justify-center gap-2 transition-all cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />
             <span>Add Account</span>

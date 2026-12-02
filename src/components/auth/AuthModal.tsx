@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { evaluatePasswordStrength, validateStrongPassword } from '../../lib/passwordValidation';
@@ -97,6 +98,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
+  const openedAtRef = useRef(0);
 
   useBackHandler(Boolean(isOpen && showGoogleChooser), () => setShowGoogleChooser(false));
   useBackHandler(Boolean(isOpen && onClose && !showGoogleChooser), () => {
@@ -142,6 +144,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
+      openedAtRef.current = Date.now();
 
       // When opening via "Add Account" (already logged into an active session),
       // always start with a completely clean Sign In / Sign Up form instead of old inputs or stale OTP storage.
@@ -516,16 +519,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     mode === 'forgot' && forgotStep === 'new_password' ? newPassword : password
   );
 
-  return (
+  const modalNode = (
     <div
-      onClick={() => {
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (Date.now() - openedAtRef.current < 350) return;
         if (onClose && !showGoogleChooser) {
           clearPendingForgotPwFlow();
           clearPendingSignupFlow();
           onClose();
         }
       }}
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-300"
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-300"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -1163,4 +1168,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

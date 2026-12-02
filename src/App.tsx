@@ -177,6 +177,12 @@ const MainAppContent: React.FC = () => {
     setIsPaymentDashboardOpen(false);
   }, [currentUser?.uid]);
 
+  useEffect(() => {
+    if (isAddingAccount) {
+      setIsSwitchAccountOpen(false);
+    }
+  }, [isAddingAccount]);
+
   const [isAppLocked, setIsAppLocked] = useState<boolean>(true);
   const [twoStepSessionTick, setTwoStepSessionTick] = useState<number>(0);
 
