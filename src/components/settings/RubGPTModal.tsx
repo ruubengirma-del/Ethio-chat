@@ -27,11 +27,17 @@ import {
   Edit3
 } from 'lucide-react';
 
+interface RubGPTSource {
+  title: string;
+  uri: string;
+}
+
 interface RubGPTMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
   imageUrl?: string;
+  sources?: RubGPTSource[];
   timestamp: string;
   editedAt?: string;
 }
@@ -251,7 +257,7 @@ export const RubGPTModal: React.FC<RubGPTModalProps> = ({ isOpen, onClose }) => 
       .reverse();
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 55000);
+    const timeoutId = setTimeout(() => controller.abort(), 65000);
 
     try {
       const res = await fetch('/api/rubgpt', {
@@ -268,9 +274,9 @@ export const RubGPTModal: React.FC<RubGPTModalProps> = ({ isOpen, onClose }) => 
       clearTimeout(timeoutId);
 
       const rawText = await res.text();
-      let data: { reply?: string; error?: string } | null = null;
+      let data: { reply?: string; error?: string; sources?: RubGPTSource[] } | null = null;
       try {
-        data = rawText ? (JSON.parse(rawText) as { reply?: string; error?: string }) : null;
+        data = rawText ? (JSON.parse(rawText) as { reply?: string; error?: string; sources?: RubGPTSource[] }) : null;
       } catch {
         data = null;
       }
@@ -288,10 +294,18 @@ export const RubGPTModal: React.FC<RubGPTModalProps> = ({ isOpen, onClose }) => 
         throw new Error('RubGPT returned an empty response. Please try again.');
       }
 
+      const validSources = Array.isArray(data.sources)
+        ? data.sources.filter(
+            (s): s is RubGPTSource =>
+              Boolean(s && typeof s.uri === 'string' && typeof s.title === 'string')
+          )
+        : undefined;
+
       return {
         id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         role: 'model',
         text: data.reply,
+        ...(validSources && validSources.length > 0 ? { sources: validSources } : {}),
         timestamp: new Date().toISOString(),
       };
     } catch (err: any) {
@@ -532,7 +546,23 @@ export const RubGPTModal: React.FC<RubGPTModalProps> = ({ isOpen, onClose }) => 
                       </div>
                     ) : (
                       <>
-                        {m.text && <div>{m.text}</div>}
+                        {m.text && <div className="allow-copy">{m.text}</div>}
+                        {!isUser && m.sources && m.sources.length > 0 && (
+                          <div className="pt-2 mt-1 border-t border-slate-100 dark:border-purple-900/40 flex flex-wrap gap-1.5">
+                            {m.sources.map((src, idx) => (
+                              <a
+                                key={`${m.id}_src_${idx}`}
+                                href={src.uri}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#7560DF]/10 hover:bg-[#7560DF]/20 text-[#5841C5] dark:text-[#B09EFC] text-[10px] font-semibold max-w-[200px] truncate transition-colors"
+                                title={src.title}
+                              >
+                                {src.title}
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         {m.editedAt && (
                           <div className="text-[10px] opacity-75 italic">({t('editedLabel')})</div>
                         )}

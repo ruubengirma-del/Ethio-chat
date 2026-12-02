@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { 
-  onAuthStateChanged, 
+  onAuthStateChanged,
+  onIdTokenChanged,
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signOut as firebaseSignOut, 
@@ -273,6 +274,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const creatingAccountInFlightRef = React.useRef<boolean>(false);
   const interactiveLoginInFlightRef = React.useRef<boolean>(false);
+  const latestIdTokenRef = React.useRef<string>('');
 
   // Listen to Auth State
   useEffect(() => {
@@ -481,25 +483,192 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubDevices();
   }, [currentUser, currentDeviceId]);
 
-  // Track real-time Last Seen presence heartbeat
+  // Keep latest Firebase ID token synced for reliable background/unload presence writes
+  useEffect(() => {
+    const unsub = onIdTokenChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        latestIdTokenRef.current = '';
+        return;
+      }
+      try {
+        latestIdTokenRef.current = await fbUser.getIdToken();
+      } catch {
+        latestIdTokenRef.current = '';
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Track real-time Online / Offline presence immediately on enter and exit
   useEffect(() => {
     if (!currentUser) return;
-    const pingLastSeen = () => {
-      if (document.visibilityState === 'hidden') return;
-      updateDoc(doc(db, 'users', currentUser.uid), {
-        lastSeenAt: new Date().toISOString(),
-      }).catch(() => {});
+    const uid = currentUser.uid;
+    let disposed = false;
+    let presenceWs: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const getIdTokenSafe = async (): Promise<string> => {
+      if (latestIdTokenRef.current) return latestIdTokenRef.current;
+      try {
+        if (auth.currentUser && auth.currentUser.uid === uid) {
+          const tok = await auth.currentUser.getIdToken();
+          latestIdTokenRef.current = tok;
+          return tok;
+        }
+      } catch {}
+      return '';
     };
 
-    pingLastSeen();
-    const interval = setInterval(pingLastSeen, 60000);
-    window.addEventListener('focus', pingLastSeen);
-    document.addEventListener('visibilitychange', pingLastSeen);
+    const sendOfflineBeacon = () => {
+      const payload = JSON.stringify({
+        uid,
+        idToken: latestIdTokenRef.current || undefined,
+      });
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          navigator.sendBeacon(
+            '/api/presence/offline',
+            new Blob([payload], { type: 'application/json' })
+          );
+        }
+      } catch {}
+      try {
+        fetch('/api/presence/offline', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
+    };
+
+    const closePresenceWs = (notifyOffline: boolean) => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const ws = presenceWs;
+      presenceWs = null;
+      if (ws) {
+        try {
+          if (notifyOffline && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'presence-offline', uid }));
+          }
+          ws.close(1000, notifyOffline ? 'offline' : 'cleanup');
+        } catch {}
+      }
+    };
+
+    const connectPresenceWs = async () => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      if (presenceWs && (presenceWs.readyState === WebSocket.OPEN || presenceWs.readyState === WebSocket.CONNECTING)) {
+        if (presenceWs.readyState === WebSocket.OPEN) {
+          const idToken = await getIdTokenSafe();
+          try {
+            presenceWs.send(JSON.stringify({ type: 'presence-ping', uid, idToken }));
+          } catch {}
+        }
+        return;
+      }
+
+      try {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${proto}//${window.location.host}/ws/presence?uid=${encodeURIComponent(uid)}`);
+        presenceWs = ws;
+
+        ws.onopen = async () => {
+          if (disposed || document.visibilityState === 'hidden') {
+            try {
+              ws.close(1000, 'hidden');
+            } catch {}
+            return;
+          }
+          const idToken = await getIdTokenSafe();
+          try {
+            ws.send(JSON.stringify({ type: 'presence-online', uid, idToken }));
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          if (presenceWs === ws) {
+            presenceWs = null;
+          }
+          if (!disposed && document.visibilityState !== 'hidden') {
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+              void connectPresenceWs();
+            }, 3000);
+          }
+        };
+
+        ws.onerror = () => {
+          // handled by onclose
+        };
+      } catch {
+        // ignore WS fallback
+      }
+    };
+
+    const markOnline = () => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      updateDoc(doc(db, 'users', uid), {
+        lastSeenAt: new Date().toISOString(),
+      }).catch(() => {});
+      void connectPresenceWs();
+    };
+
+    const markOffline = (useBeacon: boolean) => {
+      const offlineIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      updateDoc(doc(db, 'users', uid), {
+        lastSeenAt: offlineIso,
+      }).catch(() => {});
+      closePresenceWs(true);
+      if (useBeacon) {
+        sendOfflineBeacon();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        markOffline(true);
+      } else {
+        markOnline();
+      }
+    };
+
+    const handlePageHide = () => {
+      markOffline(true);
+    };
+
+    if (document.visibilityState !== 'hidden') {
+      markOnline();
+    } else {
+      markOffline(true);
+    }
+
+    const interval = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        markOnline();
+      }
+    }, 20000);
+
+    window.addEventListener('focus', markOnline);
+    window.addEventListener('pageshow', markOnline);
+    window.addEventListener('online', markOnline);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      disposed = true;
       clearInterval(interval);
-      window.removeEventListener('focus', pingLastSeen);
-      document.removeEventListener('visibilitychange', pingLastSeen);
+      window.removeEventListener('focus', markOnline);
+      window.removeEventListener('pageshow', markOnline);
+      window.removeEventListener('online', markOnline);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      closePresenceWs(true);
     };
   }, [currentUser]);
 
@@ -671,9 +840,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsub();
   }, [currentUser]);
 
-  // Live clock tick (every 30s) so expired Gold Verified Badges auto-remove immediately
+  // Live clock tick (every 15s) so stale online badges & expired Gold Verified Badges update promptly
   useEffect(() => {
-    const timer = setInterval(() => setNowTickMs(Date.now()), 30000);
+    const timer = setInterval(() => setNowTickMs(Date.now()), 15000);
     return () => clearInterval(timer);
   }, []);
 
@@ -1634,11 +1803,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    const uid = currentUser?.uid || auth.currentUser?.uid;
+    const offlineIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    if (uid) {
+      await updateDoc(doc(db, 'users', uid), { lastSeenAt: offlineIso }).catch(() => {});
+      try {
+        await fetch('/api/presence/offline', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid,
+            idToken: latestIdTokenRef.current || undefined,
+          }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
+    }
     if (auth.currentUser) {
       await backupCurrentFirebaseSession(auth.currentUser).catch(() => {});
     }
     localStorage.removeItem(LOCAL_SESSION_KEY);
     await firebaseSignOut(auth).catch(() => {});
+    latestIdTokenRef.current = '';
     setFirebaseAuthUser(null);
     setServerVerifiedRole(null);
     setCurrentUser(null);

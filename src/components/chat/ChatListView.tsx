@@ -13,6 +13,7 @@ import {
   getDocsFromServer
 } from 'firebase/firestore';
 import { ChatRoom, ChatParticipant, Team, TeamMember } from '../../types';
+import { isUserOnlineNow } from '../../lib/socialHelpers';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
@@ -257,7 +258,9 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
   }, [myTeams, searchFilter]);
 
   // Find recipient participant details for a 1-on-1 chat
-  const getRecipientInfo = (chat: ChatRoom): ChatParticipant & { hideOnlineStatus?: boolean } => {
+  const getRecipientInfo = (
+    chat: ChatRoom
+  ): ChatParticipant & { hideOnlineStatus?: boolean; lastSeenAt?: string } => {
     const otherId = chat.participantIds.find((id) => id !== currentUser?.uid) || '';
     const user = allUsers.find((u) => u.userId === otherId);
     if (user) {
@@ -267,6 +270,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
         displayName: user.displayName,
         photoURL: user.photoURL,
         hideOnlineStatus: user.hideOnlineStatus,
+        lastSeenAt: user.lastSeenAt,
       };
     }
     return {
@@ -415,7 +419,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                       alt={user.displayName}
                       className="w-full h-full rounded-full object-cover border-2 border-white dark:border-[#16132b]"
                     />
-                    {!user.hideOnlineStatus && (
+                    {isUserOnlineNow(user) && (
                       <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
                     )}
                   </div>
@@ -631,7 +635,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                       alt={recipient.displayName}
                       className="w-12 h-12 rounded-full object-cover ring-2 ring-slate-100 dark:ring-purple-900/30 group-hover:ring-[#7560DF] transition-all"
                     />
-                    {!recipient.hideOnlineStatus && (
+                    {isUserOnlineNow(recipient) && (
                       <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-white dark:border-[#16132b]" />
                     )}
                   </div>

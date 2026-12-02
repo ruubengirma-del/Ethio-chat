@@ -13,7 +13,7 @@ import {
   collection,
   onSnapshot,
 } from 'firebase/firestore';
-import { createAppNotification, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
+import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
 import {
   Heart,
   MessageCircle,
@@ -96,7 +96,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   const canSeeViews = isVideoPost || isAuthor;
 
   const authorObj = allUsers.find((u) => u.userId === post.authorId);
-  const showAuthorOnline = !authorObj?.hideOnlineStatus;
+  const showAuthorOnline = isUserOnlineNow(authorObj);
 
   const previewPhotos = post.previewPhotos || [];
   const totalPhotosCount = post.totalPhotosCount || previewPhotos.length || 0;

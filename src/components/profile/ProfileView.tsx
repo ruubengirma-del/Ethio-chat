@@ -298,9 +298,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     (lastSeenVisibility === 'everyone' ||
       (lastSeenVisibility === 'followers' && (isMe || isFollowing || isFollowedBy)));
   const isProfileOnline = canSeeLastSeen && isUserOnlineNow(profile);
-  const lastSeenText = canSeeLastSeen
-    ? formatLastSeen(profile.lastSeenAt || profile.updatedAt)
-    : null;
+  const lastSeenText =
+    canSeeLastSeen && profile.lastSeenAt
+      ? isProfileOnline
+        ? t('online')
+        : formatLastSeen(profile.lastSeenAt)
+      : null;
 
   const formatJoinDate = (isoString?: string) => {
     if (!isoString) return 'Joined recently';

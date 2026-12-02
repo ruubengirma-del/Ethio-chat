@@ -109,11 +109,9 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
   }, [allUsers, currentUser?.uid, blockedIds]);
 
   // Users in your network (Added / Following OR Follow-back) who are currently online
-  const onlineNetworkUsers = useMemo(() => {
-    return sortedAllUsers.filter(
-      (u) => (followingIds.has(u.userId) || followerIds.has(u.userId)) && isUserOnlineNow(u)
-    );
-  }, [sortedAllUsers, followingIds, followerIds]);
+  const onlineNetworkUsers = sortedAllUsers.filter(
+    (u) => (followingIds.has(u.userId) || followerIds.has(u.userId)) && isUserOnlineNow(u)
+  );
 
   // Pending Follow Back requests (people who added you that you haven't added back yet)
   const pendingFollowBackCount = useMemo(() => {

@@ -474,6 +474,78 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+async function markUserLastSeenOffline(uid: string, idToken?: string): Promise<void> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanUid)) return;
+  const offlineIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+  let targetUid = cleanUid;
+  const cleanToken = typeof idToken === 'string' ? idToken.trim() : '';
+
+  if (cleanToken && adminReady) {
+    try {
+      const decoded = await getAdminAuth(getApp()).verifyIdToken(cleanToken);
+      if (decoded?.uid) {
+        targetUid = decoded.uid;
+      }
+    } catch {
+      // fallback to Firestore REST check below
+    }
+  }
+
+  if (cleanToken) {
+    try {
+      const patchUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users/${encodeURIComponent(targetUid)}?updateMask.fieldPaths=lastSeenAt`;
+      const resp = await fetch(patchUrl, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanToken}`,
+        },
+        body: JSON.stringify({
+          fields: {
+            lastSeenAt: { stringValue: offlineIso },
+          },
+        }),
+      });
+      if (resp.ok) return;
+    } catch {
+      // fall through to Admin SDK if available
+    }
+  }
+
+  if (adminReady && adminCredentialsAvailable && !adminFirestoreUnavailable) {
+    try {
+      const adminDb = getAdminFirestore(getApp(), firestoreDatabaseId);
+      await adminDb.collection('users').doc(targetUid).update({ lastSeenAt: offlineIso });
+    } catch (err: any) {
+      if (isMissingAdcError(err)) {
+        adminFirestoreUnavailable = true;
+        adminCredentialsAvailable = false;
+      }
+    }
+  }
+}
+
+app.post('/api/presence/offline', express.text({ type: '*/*', limit: '64kb' }), async (req, res) => {
+  try {
+    let bodyObj: Record<string, unknown> = {};
+    if (req.body && typeof req.body === 'object') {
+      bodyObj = req.body as Record<string, unknown>;
+    } else if (typeof req.body === 'string' && req.body.trim()) {
+      bodyObj = JSON.parse(req.body) as Record<string, unknown>;
+    }
+    const uid = typeof bodyObj.uid === 'string' ? bodyObj.uid : '';
+    const idToken = typeof bodyObj.idToken === 'string' ? bodyObj.idToken : undefined;
+    if (uid) {
+      await markUserLastSeenOffline(uid, idToken);
+    }
+  } catch {
+    // ignore malformed beacon payload
+  }
+  res.status(204).end();
+});
+
 // Media Upload & HTTP Range Streaming (supports Chat videos up to 50 MB & Post videos up to 790 MB)
 const MEDIA_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'media');
 const MEDIA_CHUNK_DIR = path.resolve(process.cwd(), 'uploads', 'chunks');
@@ -1660,14 +1732,50 @@ app.post('/api/rubgpt', async (req, res) => {
     return;
   }
 
+  const now = new Date();
+  const utcDateStr = now.toUTCString();
+  let eatDateStr = utcDateStr;
+  let currentYear = now.getUTCFullYear();
+  try {
+    eatDateStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Addis_Ababa',
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(now);
+    currentYear = Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Africa/Addis_Ababa',
+        year: 'numeric',
+      }).format(now)
+    ) || currentYear;
+  } catch {
+    // keep UTC fallback
+  }
+
   const langHint =
     language === 'om'
-      ? 'The user currently has the app set to Afaan Oromo. Respond clearly in Afaan Oromo unless they ask in another language.'
+      ? 'The user currently has the app set to Afaan Oromo. Respond clearly in Afaan Oromo unless they explicitly write in another language.'
       : language === 'am'
-      ? 'The user currently has the app set to Amharic. Respond clearly in Amharic (አማርኛ) unless they ask in another language.'
-      : 'Respond clearly and helpfully in the same language the user writes in (English, Afaan Oromo, or Amharic).';
+      ? 'The user currently has the app set to Amharic. Respond clearly in Amharic (አማርኛ) unless they explicitly write in another language.'
+      : 'Respond clearly and naturally in the exact language the user writes in (English, Afaan Oromo, or Amharic).';
 
-  const systemInstruction = `You are RubGPT, a smart, friendly, and accurate multimodal AI assistant built inside the Ethio Chat app. You can analyze photos/images users upload (read text in images, identify objects, explain problems, translate text from images, answer homework/questions about photos) and answer any text questions in English, Afaan Oromo, or Amharic. Keep answers clear, structured, and warm. ${langHint}`;
+  const systemInstruction = `You are RubGPT, a highly accurate, ChatGPT-caliber multimodal AI assistant inside the Ethio Chat app.
+LIVE REAL-TIME DATE & CLOCK:
+- Current East Africa Time (Addis Ababa, EAT / UTC+3): ${eatDateStr}
+- Current UTC timestamp: ${utcDateStr}
+- Current Gregorian Year: ${currentYear}
+
+ACCURACY & WORLD KNOWLEDGE RULES:
+1. Always rely on the live Google Search tool when answering questions about current events, today's news, recent developments, current year (${currentYear}), leaders/officials, sports scores/standings, weather, exchange rates, prices, software/AI releases, or any real-world fact that can change over time.
+2. Never guess or fabricate facts, dates, statistics, quotes, or URLs. If something cannot be verified reliably, state clearly what is known and what is uncertain.
+3. Understand Ethiopian, Oromo, and global context deeply (including Gregorian & Ethiopian calendar awareness when relevant), and verify exact conversions/dates carefully before answering.
+4. For coding, math, science, writing, translation, and photo/image analysis (reading text, solving homework/problems, identifying objects, translating image text), think step-by-step and deliver clear, well-structured, accurate, helpful answers.
+5. Keep tone warm, clear, concise when simple and thorough when complex. ${langHint}`;
 
   const rawHistory = (Array.isArray(history) ? history : [])
     .slice(-14)
@@ -1737,11 +1845,16 @@ app.post('/api/rubgpt', async (req, res) => {
     { role: 'user', parts: currentParts },
   ];
 
-  const attempts: Array<{ model: string; useLowThinking: boolean; delayMs: number }> = [
-    { model: 'gemini-4-hydrogen', useLowThinking: true, delayMs: 0 },
-    { model: 'gemini-4-hydrogen', useLowThinking: false, delayMs: 0 },
-    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 0 },
-    { model: 'gemini-3.1-flash-lite', useLowThinking: false, delayMs: 900 },
+  const attempts: Array<{
+    model: string;
+    useSearch: boolean;
+    thinkingLevel?: ThinkingLevel;
+    delayMs: number;
+  }> = [
+    { model: 'gemini-4-hydrogen', useSearch: true, delayMs: 0 },
+    { model: 'gemini-4-hydrogen', useSearch: true, thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
+    { model: 'gemini-3.1-flash-lite', useSearch: true, delayMs: 0 },
+    { model: 'gemini-3.1-flash-lite', useSearch: false, delayMs: 700 },
   ];
 
   let lastErr: unknown = null;
@@ -1752,7 +1865,7 @@ app.post('/api/rubgpt', async (req, res) => {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 32000);
 
     try {
       const response = await ai.models.generateContent({
@@ -1761,8 +1874,9 @@ app.post('/api/rubgpt', async (req, res) => {
         config: {
           systemInstruction,
           abortSignal: controller.signal,
-          ...(attempt.useLowThinking
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          ...(attempt.thinkingLevel
+            ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
             : {}),
         },
       });
@@ -1786,13 +1900,41 @@ app.post('/api/rubgpt', async (req, res) => {
         throw new Error(`Empty response from ${attempt.model} (finishReason: ${finishReason || 'unknown'})`);
       }
 
-      res.json({ reply: replyText });
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      const seenUris = new Set<string>();
+      const sources: Array<{ title: string; uri: string }> = [];
+      if (Array.isArray(groundingChunks)) {
+        for (const chunk of groundingChunks) {
+          const web = (chunk as { web?: { uri?: string; title?: string } })?.web;
+          const uri = typeof web?.uri === 'string' ? web.uri.trim() : '';
+          if (!uri || !/^https?:\/\//i.test(uri) || seenUris.has(uri)) continue;
+          seenUris.add(uri);
+          let title = typeof web?.title === 'string' ? web.title.trim() : '';
+          if (!title) {
+            try {
+              title = new URL(uri).hostname.replace(/^www\./, '');
+            } catch {
+              title = 'Source';
+            }
+          }
+          sources.push({ title, uri });
+          if (sources.length >= 5) break;
+        }
+      }
+
+      res.json({
+        reply: replyText,
+        ...(sources.length > 0 ? { sources } : {}),
+      });
       return;
     } catch (err: unknown) {
       clearTimeout(timer);
       lastErr = err;
       const errInfo = extractStatusAndMessage(err);
-      console.warn(`RubGPT (${attempt.model}, thinking=${attempt.useLowThinking}) error:`, errInfo.message);
+      console.warn(
+        `RubGPT (${attempt.model}, search=${attempt.useSearch}, thinking=${attempt.thinkingLevel || 'auto'}) error:`,
+        errInfo.message
+      );
       if (isAuthConfigError(err)) {
         break;
       }
@@ -2844,6 +2986,21 @@ async function startServer() {
     res.status(200).json({ iceServers });
   });
 
+  app.get('/manifest.json', (_req, res) => {
+    const candidates = [
+      path.resolve(__dirname, 'dist', 'manifest.json'),
+      path.resolve(__dirname, 'public', 'manifest.json'),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (!found) {
+      res.status(404).json({ error: 'manifest.json not found' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(found);
+  });
+
   app.get('/.well-known/assetlinks.json', (_req, res) => {
     const candidates = [
       path.resolve(__dirname, 'dist', '.well-known', 'assetlinks.json'),
@@ -3237,6 +3394,99 @@ async function startServer() {
     });
   });
 
+  // Real-Time Presence WebSocket (clears online status immediately when user leaves or closes app)
+  const presenceSocketsByUid = new Map<string, Map<WebSocket, string>>();
+  const presenceWss = new WebSocketServer({ noServer: true });
+
+  const presenceKeepAlive = setInterval(() => {
+    presenceWss.clients.forEach((client) => {
+      const tracked = client as WebSocket & { isAlive?: boolean };
+      if (tracked.isAlive === false) {
+        try {
+          client.terminate();
+        } catch {}
+        return;
+      }
+      tracked.isAlive = false;
+      try {
+        client.ping();
+      } catch {}
+    });
+  }, 15000);
+
+  presenceWss.on('close', () => {
+    clearInterval(presenceKeepAlive);
+  });
+
+  presenceWss.on('connection', (ws: WebSocket, req: http.IncomingMessage) => {
+    const trackedWs = ws as WebSocket & { isAlive?: boolean };
+    trackedWs.isAlive = true;
+    ws.on('pong', () => {
+      trackedWs.isAlive = true;
+    });
+
+    let activeUid = '';
+    try {
+      const parsed = new URL(req.url || '/ws/presence', 'http://localhost');
+      activeUid = String(parsed.searchParams.get('uid') || '').trim().slice(0, 128);
+    } catch {
+      activeUid = '';
+    }
+
+    if (activeUid) {
+      let userSockets = presenceSocketsByUid.get(activeUid);
+      if (!userSockets) {
+        userSockets = new Map();
+        presenceSocketsByUid.set(activeUid, userSockets);
+      }
+      userSockets.set(ws, '');
+    }
+
+    const handleDisconnect = () => {
+      if (!activeUid) return;
+      const userSockets = presenceSocketsByUid.get(activeUid);
+      if (!userSockets) return;
+      const storedToken = userSockets.get(ws) || '';
+      userSockets.delete(ws);
+      if (userSockets.size === 0) {
+        presenceSocketsByUid.delete(activeUid);
+        void markUserLastSeenOffline(activeUid, storedToken || undefined);
+      }
+    };
+
+    ws.on('message', (data) => {
+      trackedWs.isAlive = true;
+      try {
+        const msg = JSON.parse(String(data)) as Record<string, unknown>;
+        const type = String(msg.type || '');
+        const msgUid = typeof msg.uid === 'string' ? msg.uid.trim().slice(0, 128) : activeUid;
+        const msgToken = typeof msg.idToken === 'string' ? msg.idToken.trim() : '';
+
+        if (type === 'presence-online' || type === 'presence-ping') {
+          if (msgUid) {
+            if (!activeUid) activeUid = msgUid;
+            let userSockets = presenceSocketsByUid.get(activeUid);
+            if (!userSockets) {
+              userSockets = new Map();
+              presenceSocketsByUid.set(activeUid, userSockets);
+            }
+            const prevToken = userSockets.get(ws) || '';
+            userSockets.set(ws, msgToken || prevToken);
+          }
+          return;
+        }
+
+        if (type === 'presence-offline') {
+          handleDisconnect();
+        }
+      } catch {
+        // ignore malformed packets
+      }
+    });
+
+    ws.on('close', handleDisconnect);
+  });
+
   httpServer.on('upgrade', (request, socket, head) => {
     const reqUrl = request.url || '';
     if (reqUrl.startsWith('/ws/team-live')) {
@@ -3246,6 +3496,10 @@ async function startServer() {
     } else if (reqUrl.startsWith('/ws/media-relay')) {
       mediaRelayWss.handleUpgrade(request, socket, head, (ws) => {
         mediaRelayWss.emit('connection', ws, request);
+      });
+    } else if (reqUrl.startsWith('/ws/presence')) {
+      presenceWss.handleUpgrade(request, socket, head, (ws) => {
+        presenceWss.emit('connection', ws, request);
       });
     }
   });
