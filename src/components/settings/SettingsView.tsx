@@ -35,7 +35,8 @@ import {
   Trash2,
   AlertTriangle,
   Loader2,
-  Crown
+  Crown,
+  UserPlus
 } from 'lucide-react';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
@@ -84,6 +85,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     blockedUsers,
     devices,
     savedAccounts,
+    openAddAccount,
     updateUserProfileData,
     isOwner,
     isAdmin,
@@ -225,6 +227,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
+
+          {/* Direct 1-Tap Add Account */}
+          <button
+            type="button"
+            onClick={() => openAddAccount()}
+            className="w-full px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group text-left"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <UserPlus className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors truncate">
+                  Add Account
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Sign in or create another Ethio Chat account
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
 
           {/* Dashboard (Monthly & Yearly views) */}
           <div

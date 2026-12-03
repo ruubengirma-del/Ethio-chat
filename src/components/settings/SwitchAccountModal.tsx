@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { isUserOnlineNow } from '../../lib/socialHelpers';
@@ -31,7 +32,7 @@ export const SwitchAccountModal: React.FC<SwitchAccountModalProps> = ({ isOpen, 
 
   if (!isOpen || isAddingAccount) return null;
 
-  return (
+  const modalNode = (
     <div
       onClick={onClose}
       className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-200"
@@ -151,4 +152,9 @@ export const SwitchAccountModal: React.FC<SwitchAccountModalProps> = ({ isOpen, 
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };
