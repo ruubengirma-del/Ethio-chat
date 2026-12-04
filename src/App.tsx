@@ -17,6 +17,7 @@ import { primeMediaStream } from './lib/mediaPermissions';
 import { ProfileView } from './components/profile/ProfileView';
 import { SettingsView } from './components/settings/SettingsView';
 import { AuthModal } from './components/auth/AuthModal';
+import { ModalErrorBoundary } from './components/common/AppErrorBoundary';
 import { UserSearchModal } from './components/common/UserSearchModal';
 import { AllUsersView } from './components/common/AllUsersView';
 import { NotificationsModal } from './components/common/NotificationsModal';
@@ -1002,7 +1003,9 @@ const MainAppContent: React.FC = () => {
             setActiveChat(null);
           }}
         />
-        <AuthModal isOpen={false} />
+        <ModalErrorBoundary isOpen={false}>
+          <AuthModal isOpen={false} />
+        </ModalErrorBoundary>
       </>
     );
   }
@@ -1148,10 +1151,15 @@ const MainAppContent: React.FC = () => {
       </div>
 
       {/* Auth Screen Modal (login OR adding an account) */}
-      <AuthModal
+      <ModalErrorBoundary
         isOpen={(!loading && !currentUser) || isAddingAccount}
         onClose={isAddingAccount ? closeAddAccount : undefined}
-      />
+      >
+        <AuthModal
+          isOpen={(!loading && !currentUser) || isAddingAccount}
+          onClose={isAddingAccount ? closeAddAccount : undefined}
+        />
+      </ModalErrorBoundary>
 
       {/* Common Notifications Modal */}
       <NotificationsModal

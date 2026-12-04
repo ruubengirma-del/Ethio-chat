@@ -120,18 +120,22 @@ function ensureGisInitialized(): boolean {
   if (!api || !clientId) return false;
 
   if (initializedClientId !== clientId) {
-    api.initialize({
-      client_id: clientId,
-      callback: (response: GisCredentialResponse) => {
-        activeCredentialListener?.(response);
-      },
-      auto_select: false,
-      cancel_on_tap_outside: true,
-      use_fedcm_for_prompt: true,
-      itp_support: true,
-      context: 'signin',
-    });
-    initializedClientId = clientId;
+    try {
+      api.initialize({
+        client_id: clientId,
+        callback: (response: GisCredentialResponse) => {
+          activeCredentialListener?.(response);
+        },
+        auto_select: false,
+        cancel_on_tap_outside: true,
+        use_fedcm_for_prompt: true,
+        itp_support: true,
+        context: 'signin',
+      });
+      initializedClientId = clientId;
+    } catch {
+      return false;
+    }
   }
   return true;
 }

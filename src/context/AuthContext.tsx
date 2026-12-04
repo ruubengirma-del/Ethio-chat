@@ -219,7 +219,13 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 function readSavedAccounts(): SavedAccount[] {
   try {
     const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
-    return raw ? JSON.parse(raw) : [];
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedAccount =>
+        Boolean(item && typeof item === 'object' && typeof item.uid === 'string' && item.uid.trim())
+    );
   } catch {
     return [];
   }
@@ -2574,8 +2580,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         savedAccounts,
         isAddingAccount,
         openAddAccount: () => {
-          if (auth.currentUser) {
-            backupCurrentFirebaseSession(auth.currentUser).catch(() => {});
+          try {
+            if (auth.currentUser) {
+              backupCurrentFirebaseSession(auth.currentUser).catch(() => {});
+            }
+          } catch {
+            // ignore vault backup error before opening Add Account modal
           }
           setPendingReauth(null);
           setIsAddingAccount(true);

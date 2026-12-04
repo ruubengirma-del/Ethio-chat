@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -248,6 +248,51 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     };
   }, [isOpen, mode, username, checkUsernameAvailability]);
 
+  const handleGoogleError = useCallback(
+    (err: any) => {
+      const code = String(err?.code || '');
+      let msg = err?.message || 'Google sign-in was cancelled';
+      if (msg.includes('DEVICE_ACCOUNT_LIMIT_REACHED')) {
+        msg = t('deviceAccountLimitReached');
+      } else if (msg.includes('EMAIL_ALREADY_IN_USE') || msg.includes('auth/email-already-in-use')) {
+        msg = t('emailAlreadyInUse');
+      } else if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+        msg = 'Popup was blocked. Please allow popups or tap the Google button above / use Email & Password.';
+      } else if (code === 'auth/popup-closed-by-user' || msg.includes('auth/popup-closed-by-user')) {
+        msg = 'Google sign-in window was closed before completing.';
+      }
+      setErrorMsg(msg);
+    },
+    [t]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !showGoogleChooser) {
+      setGisButtonMounted(false);
+      return;
+    }
+    let cancelled = false;
+    void preloadGoogleIdentity().then(() => {
+      if (cancelled || !gisButtonRef.current) return;
+      const rendered = renderInAppGoogleButton(gisButtonRef.current, async (idToken) => {
+        setErrorMsg(null);
+        setLoading(true);
+        try {
+          await signInWithGoogleCredential(idToken);
+          setShowGoogleChooser(false);
+        } catch (err: any) {
+          handleGoogleError(err);
+        } finally {
+          setLoading(false);
+        }
+      });
+      setGisButtonMounted(rendered);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, showGoogleChooser, handleGoogleError, signInWithGoogleCredential]);
+
   if (!isOpen) return null;
 
   const resetForgotFlow = () => {
@@ -419,48 +464,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       setLoading(false);
     }
   };
-
-  const handleGoogleError = (err: any) => {
-    const code = String(err?.code || '');
-    let msg = err?.message || 'Google sign-in was cancelled';
-    if (msg.includes('DEVICE_ACCOUNT_LIMIT_REACHED')) {
-      msg = t('deviceAccountLimitReached');
-    } else if (msg.includes('EMAIL_ALREADY_IN_USE') || msg.includes('auth/email-already-in-use')) {
-      msg = t('emailAlreadyInUse');
-    } else if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
-      msg = 'Popup was blocked. Please allow popups or tap the Google button above / use Email & Password.';
-    } else if (code === 'auth/popup-closed-by-user' || msg.includes('auth/popup-closed-by-user')) {
-      msg = 'Google sign-in window was closed before completing.';
-    }
-    setErrorMsg(msg);
-  };
-
-  useEffect(() => {
-    if (!showGoogleChooser) {
-      setGisButtonMounted(false);
-      return;
-    }
-    let cancelled = false;
-    void preloadGoogleIdentity().then(() => {
-      if (cancelled || !gisButtonRef.current) return;
-      const rendered = renderInAppGoogleButton(gisButtonRef.current, async (idToken) => {
-        setErrorMsg(null);
-        setLoading(true);
-        try {
-          await signInWithGoogleCredential(idToken);
-          setShowGoogleChooser(false);
-        } catch (err: any) {
-          handleGoogleError(err);
-        } finally {
-          setLoading(false);
-        }
-      });
-      setGisButtonMounted(rendered);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [showGoogleChooser]);
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);

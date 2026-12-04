@@ -27,23 +27,31 @@ function performHistorySync() {
   if (typeof window === 'undefined' || !window.history) return;
 
   const targetDepth = backStack.length;
+  const actualStateDepth = readHistoryDepth(window.history.state);
+
   if (targetDepth > currentHistoryDepth) {
     while (currentHistoryDepth < targetDepth) {
       currentHistoryDepth += 1;
       try {
         window.history.pushState({ __ethioDepth: currentHistoryDepth }, '');
       } catch {
+        currentHistoryDepth -= 1;
         break;
       }
     }
   } else if (targetDepth < currentHistoryDepth) {
-    const delta = currentHistoryDepth - targetDepth;
-    pendingIgnoredPops += 1;
+    // Only pop history entries that are demonstrably synthetic __ethioDepth entries on top of root (depth > 0),
+    // so Chrome's history manipulation intervention can never cause history.go() to exit the app/PWA.
+    const desiredDelta = currentHistoryDepth - targetDepth;
+    const safeDelta = Math.min(desiredDelta, actualStateDepth);
     currentHistoryDepth = targetDepth;
-    try {
-      window.history.go(-delta);
-    } catch {
-      pendingIgnoredPops = Math.max(0, pendingIgnoredPops - 1);
+    if (safeDelta > 0 && actualStateDepth - safeDelta >= 0 && window.history.length > 1) {
+      pendingIgnoredPops += 1;
+      try {
+        window.history.go(-safeDelta);
+      } catch {
+        pendingIgnoredPops = Math.max(0, pendingIgnoredPops - 1);
+      }
     }
   }
 }
@@ -75,7 +83,7 @@ export function initBackNavigation(): void {
     if (pendingIgnoredPops > 0) {
       pendingIgnoredPops -= 1;
       currentHistoryDepth = newDepth;
-      if (backStack.length !== currentHistoryDepth) {
+      if (backStack.length > currentHistoryDepth) {
         scheduleHistorySync();
       }
       return;
@@ -84,7 +92,7 @@ export function initBackNavigation(): void {
     // Ignore forward navigation past our current stack
     if (newDepth > currentHistoryDepth) {
       currentHistoryDepth = newDepth;
-      if (backStack.length !== currentHistoryDepth) {
+      if (backStack.length > currentHistoryDepth) {
         scheduleHistorySync();
       }
       return;
@@ -98,8 +106,12 @@ export function initBackNavigation(): void {
       } catch {
         // ignore handler error
       }
-      // After React closes that view/modal, ensure history remains aligned if needed
-      scheduleHistorySync();
+      // Re-align only if there are still more modals/views open than browser depth
+      if (backStack.length > currentHistoryDepth) {
+        scheduleHistorySync();
+      } else {
+        currentHistoryDepth = Math.min(currentHistoryDepth, backStack.length);
+      }
     }
   });
 }
