@@ -14,7 +14,6 @@ import {
 import {
   preloadGoogleIdentity,
   promptInAppGoogleChooser,
-  renderInAppGoogleButton,
 } from '../../lib/googleIdentity';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
@@ -91,8 +90,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
   // In-app Google account chooser sheet
   const [showGoogleChooser, setShowGoogleChooser] = useState(false);
-  const [gisButtonMounted, setGisButtonMounted] = useState(false);
-  const gisButtonRef = useRef<HTMLDivElement | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -265,33 +262,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     },
     [t]
   );
-
-  useEffect(() => {
-    if (!isOpen || !showGoogleChooser) {
-      setGisButtonMounted(false);
-      return;
-    }
-    let cancelled = false;
-    void preloadGoogleIdentity().then(() => {
-      if (cancelled || !gisButtonRef.current) return;
-      const rendered = renderInAppGoogleButton(gisButtonRef.current, async (idToken) => {
-        setErrorMsg(null);
-        setLoading(true);
-        try {
-          await signInWithGoogleCredential(idToken);
-          setShowGoogleChooser(false);
-        } catch (err: any) {
-          handleGoogleError(err);
-        } finally {
-          setLoading(false);
-        }
-      });
-      setGisButtonMounted(rendered);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, showGoogleChooser, handleGoogleError, signInWithGoogleCredential]);
 
   if (!isOpen) return null;
 
@@ -1137,16 +1107,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                   </div>
                 </div>
               )}
-
-              {/* Embedded Google Identity Services personalized chooser button */}
-              <div
-                ref={gisButtonRef}
-                className={
-                  gisButtonMounted
-                    ? 'w-full flex justify-center pt-1 min-h-[44px]'
-                    : 'w-full flex justify-center pt-1 min-h-[44px] opacity-0 pointer-events-none'
-                }
-              />
 
               <button
                 type="button"
