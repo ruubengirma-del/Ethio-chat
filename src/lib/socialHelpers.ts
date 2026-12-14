@@ -15,29 +15,48 @@ import {
 } from 'firebase/firestore';
 import { AppNotification, AudienceVisibility, NotificationType, Post, UserProfile } from '../types';
 
-export const PINNED_ALL_USER_EMAILS = [
-  'ruubengirma@gmail.com',
-  'ruubewallaga@gmail.com',
-  'ruubenajjo@gmail.com',
-  'ruubeoro@gmail.com',
+export const REMOVED_ACCOUNT_IDS = new Set<string>([
+  'test_uid_123',
+  'g9qt35o22McPmPbCYEAVkZPgrOe2',
+  'usr_ruuben_mwc5jehq',
+  'usr_ruubeoro',
+]);
+
+export const PINNED_ALL_USER_IDS = [
+  'aDB36ZT1j0QajDvQrMbkY1AGLSt2', // 1. Ruubengirma (@ruubengirma)
+  'dxjw4zLi4POVwx25iuRoVgfdtMA2', // 2. Ruuben (Ruuben gtwadwlgbsb / @ruube)
+  'rfs32jRtJobeVpGWWhFRu5Qh2Aq2', // 3. Ruubeoro (Ruube uuu / @ruubeoro with uploaded profile photo)
 ] as const;
 
-export function getPinnedAllUserRank(email?: string | null): number {
-  const normalized = (email || '').trim().toLowerCase();
-  if (!normalized) return -1;
-  return PINNED_ALL_USER_EMAILS.indexOf(
-    normalized as (typeof PINNED_ALL_USER_EMAILS)[number]
-  );
+export function getPinnedAllUserRank(
+  user?: Pick<UserProfile, 'userId' | 'username' | 'email'> | string | null
+): number {
+  if (!user) return -1;
+  if (typeof user === 'string') {
+    const uid = user.trim();
+    return uid ? PINNED_ALL_USER_IDS.indexOf(uid as (typeof PINNED_ALL_USER_IDS)[number]) : -1;
+  }
+  const uid = (user.userId || '').trim();
+  const idRank = uid ? PINNED_ALL_USER_IDS.indexOf(uid as (typeof PINNED_ALL_USER_IDS)[number]) : -1;
+  if (idRank !== -1) return idRank;
+  const usernameLower = (user.username || '').trim().toLowerCase();
+  const emailLower = (user.email || '').trim().toLowerCase();
+  if (usernameLower === 'ruubengirma' || emailLower === 'ruubengirma@gmail.com') return 0;
+  if (emailLower === 'ruubewallaga@gmail.com') return 1;
+  if (emailLower === 'ruubenajjo@gmail.com') return 2;
+  return -1;
 }
 
-export function isPinnedAllUser(user?: Pick<UserProfile, 'email'> | null): boolean {
-  return getPinnedAllUserRank(user?.email) !== -1;
+export function isPinnedAllUser(
+  user?: Pick<UserProfile, 'userId' | 'username' | 'email'> | null
+): boolean {
+  return getPinnedAllUserRank(user) !== -1;
 }
 
 export function sortUsersWithPinnedFirst(users: UserProfile[]): UserProfile[] {
   return [...users].sort((a, b) => {
-    const rankA = getPinnedAllUserRank(a.email);
-    const rankB = getPinnedAllUserRank(b.email);
+    const rankA = getPinnedAllUserRank(a);
+    const rankB = getPinnedAllUserRank(b);
     const isPinnedA = rankA !== -1;
     const isPinnedB = rankB !== -1;
     if (isPinnedA && isPinnedB) return rankA - rankB;
@@ -677,6 +696,126 @@ export const FONT_STYLES: FontStyleOption[] = [
     name: 'Space Grotesk',
     tagline: 'Futuristic Tech Display',
     stack: "'Space Grotesk', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'inter',
+    name: 'Inter',
+    tagline: 'Clean UI Classic',
+    stack: "'Inter', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'dm_sans',
+    name: 'DM Sans',
+    tagline: 'Sleek Minimal Geometric',
+    stack: "'DM Sans', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'manrope',
+    name: 'Manrope',
+    tagline: 'Sharp Modern Sans',
+    stack: "'Manrope', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'outfit',
+    name: 'Outfit',
+    tagline: 'Clean Contemporary Display',
+    stack: "'Outfit', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'sora',
+    name: 'Sora',
+    tagline: 'Futuristic Balanced Sans',
+    stack: "'Sora', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'figtree',
+    name: 'Figtree',
+    tagline: 'Fresh Friendly Geometric',
+    stack: "'Figtree', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'lato',
+    name: 'Lato',
+    tagline: 'Warm Semi-Rounded Sans',
+    stack: "'Lato', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'open_sans',
+    name: 'Open Sans',
+    tagline: 'Balanced Global Readability',
+    stack: "'Open Sans', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'roboto',
+    name: 'Roboto',
+    tagline: 'Crisp Mobile Standard',
+    stack: "'Roboto', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'rubik',
+    name: 'Rubik',
+    tagline: 'Soft Cornered Sans',
+    stack: "'Rubik', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'work_sans',
+    name: 'Work Sans',
+    tagline: 'Editorial Clean Display',
+    stack: "'Work Sans', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'ubuntu',
+    name: 'Ubuntu',
+    tagline: 'Distinctive Humanist Flow',
+    stack: "'Ubuntu', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'cabin',
+    name: 'Cabin',
+    tagline: 'Touch of Modern Humanist',
+    stack: "'Cabin', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'barlow',
+    name: 'Barlow',
+    tagline: 'Compact Low-Contrast Sans',
+    stack: "'Barlow', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'lexend',
+    name: 'Lexend',
+    tagline: 'Ultra-Clear Reading Flow',
+    stack: "'Lexend', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'comfortaa',
+    name: 'Comfortaa',
+    tagline: 'Playful Rounded Curves',
+    stack: "'Comfortaa', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'josefin_sans',
+    name: 'Josefin Sans',
+    tagline: 'Vintage Geometric Elegance',
+    stack: "'Josefin Sans', 'Noto Sans Ethiopic', system-ui, sans-serif",
+  },
+  {
+    id: 'eb_garamond',
+    name: 'EB Garamond',
+    tagline: 'Timeless Literary Serif',
+    stack: "'EB Garamond', 'Noto Sans Ethiopic', Georgia, serif",
+  },
+  {
+    id: 'crimson_pro',
+    name: 'Crimson Pro',
+    tagline: 'Refined Book Serif',
+    stack: "'Crimson Pro', 'Noto Sans Ethiopic', Georgia, serif",
+  },
+  {
+    id: 'jetbrains_mono',
+    name: 'JetBrains Mono',
+    tagline: 'Developer Precision Mono',
+    stack: "'JetBrains Mono', 'Noto Sans Ethiopic', monospace",
   },
 ];
 

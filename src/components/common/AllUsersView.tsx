@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
 import { collection, onSnapshot, doc, updateDoc, arrayUnion, increment, getDocs, getDocsFromServer } from 'firebase/firestore';
-import { isPinnedAllUser, isUserOnlineNow, searchUsersWithFallback, sortUsersWithPinnedFirst } from '../../lib/socialHelpers';
+import { isPinnedAllUser, isUserOnlineNow, REMOVED_ACCOUNT_IDS, searchUsersWithFallback, sortUsersWithPinnedFirst } from '../../lib/socialHelpers';
 import { ChatParticipant, SocialGroup, UserProfile } from '../../types';
 import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from './PullToRefreshBanner';
@@ -103,12 +103,24 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     return () => unsub();
   }, [listenerVersion]);
 
-  // All non-blocked users with pinned accounts permanently at top, then newest accounts first
+  // All non-blocked, non-removed users with pinned accounts permanently at top, then newest accounts first
   const sortedAllUsers = useMemo(() => {
     return sortUsersWithPinnedFirst(
-      allUsers.filter((u) => u.userId !== currentUser?.uid && !blockedIds.has(u.userId))
+      allUsers.filter(
+        (u) =>
+          u.userId !== currentUser?.uid &&
+          !blockedIds.has(u.userId) &&
+          !REMOVED_ACCOUNT_IDS.has(u.userId)
+      )
     );
   }, [allUsers, currentUser?.uid, blockedIds]);
+
+  // Users shown under "All": keep pinned users visible at top and exclude non-pinned mutual Add & Follow Back users
+  const allTabUsers = useMemo(() => {
+    return sortedAllUsers.filter(
+      (u) => isPinnedAllUser(u) || !(followingIds.has(u.userId) && followerIds.has(u.userId))
+    );
+  }, [sortedAllUsers, followingIds, followerIds]);
 
   // Users in your network (Added / Following OR Follow-back) who are currently online
   const onlineNetworkUsers = sortedAllUsers.filter(
@@ -125,6 +137,14 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
       return { displayedUsers: [] as UserProfile[], isSimilarFallback: false };
     }
     const modeFiltered = sortedAllUsers.filter((u) => {
+      if (
+        filterMode === 'all' &&
+        !isPinnedAllUser(u) &&
+        followingIds.has(u.userId) &&
+        followerIds.has(u.userId)
+      ) {
+        return false;
+      }
       if (filterMode === 'follow_back' && !(followerIds.has(u.userId) && !followingIds.has(u.userId))) {
         return false;
       }
@@ -298,7 +318,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                 : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
             }`}
           >
-            All ({sortedAllUsers.length})
+            All ({allTabUsers.length})
           </button>
 
           <button

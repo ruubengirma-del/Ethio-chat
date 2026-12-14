@@ -39,8 +39,9 @@ interface ReportModalProps {
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({ post, isOpen, onClose }) => {
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, isOwner, isAdmin } = useAuth();
   const { t } = useLanguage();
+  const canSeeModerationEmail = isOwner || isAdmin;
   useBackHandler(Boolean(isOpen && post && currentUser && userProfile), onClose);
 
   const [selectedReason, setSelectedReason] = useState<string>(REPORT_REASONS[0]);
@@ -243,7 +244,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({ post, isOpen, onClose 
                 {t('reportTitle')}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                @{post.authorUsername} · {ADMIN_MODERATION_EMAIL}
+                @{post.authorUsername}
+                {canSeeModerationEmail ? ` · ${ADMIN_MODERATION_EMAIL}` : ''}
               </p>
             </div>
           </div>
@@ -267,12 +269,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({ post, isOpen, onClose 
                 {t('reportSent')}
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {doneResult.emailSent
-                  ? `Email sent directly to ${ADMIN_MODERATION_EMAIL} and saved for moderation review.`
-                  : `Report saved for ${ADMIN_MODERATION_EMAIL} in moderation review. Server SMTP credentials are not configured yet — you can also send directly via your email app below.`}
+                {canSeeModerationEmail
+                  ? doneResult.emailSent
+                    ? `Email sent directly to ${ADMIN_MODERATION_EMAIL} and saved for moderation review.`
+                    : `Report saved for ${ADMIN_MODERATION_EMAIL} in moderation review. Server SMTP credentials are not configured yet — you can also send directly via your email app below.`
+                  : 'Your report has been submitted and saved for Ethio Chat moderation review.'}
               </p>
             </div>
-            {!doneResult.emailSent && doneResult.mailtoHref && (
+            {canSeeModerationEmail && !doneResult.emailSent && doneResult.mailtoHref && (
               <a
                 href={doneResult.mailtoHref}
                 className="w-full py-2.5 px-4 rounded-2xl bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] font-bold text-xs flex items-center justify-center gap-2 hover:bg-[#7560DF]/25"

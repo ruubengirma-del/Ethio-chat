@@ -1626,7 +1626,16 @@ app.post('/api/moderation/send-email', async (req, res) => {
 
   let summaryText = typeof body.summaryText === 'string' ? body.summaryText.trim() : '';
   if (!summaryText) {
-    if (kind === 'warning_appeal') {
+    if (kind === 'support_contact') {
+      summaryText = [
+        `Ethio Chat Support Message`,
+        `User: ${String(body.displayName || '')} (@${String(body.username || '')})`,
+        `Email: ${String(body.email || '')}`,
+        ``,
+        `Message:`,
+        `${String(body.message || '(Empty message)')}`,
+      ].join('\n');
+    } else if (kind === 'warning_appeal') {
       const reasons = Array.isArray(body.reportedReasons)
         ? body.reportedReasons.map(String).join(', ')
         : 'N/A';
@@ -1696,7 +1705,6 @@ app.post('/api/moderation/send-email', async (req, res) => {
 
   res.json({
     ok: true,
-    recipient: MODERATION_EMAIL,
     emailSent: emailRes.sent,
     reason: emailRes.reason,
   });
@@ -1978,8 +1986,7 @@ ACCURACY & WORLD KNOWLEDGE RULES:
 // ==========================================
 const SUBSCRIPTION_OWNER_UID = 'aDB36ZT1j0QajDvQrMbkY1AGLSt2';
 const SUBSCRIPTION_OWNER_EMAIL = 'ruubengirma@gmail.com';
-const SUBSCRIPTION_DEFAULT_ADMIN_UID = 'FDMMAibEmPhiCh3eJZ0AXkkg0622';
-const SUBSCRIPTION_DEFAULT_ADMIN_EMAIL = 'ruubewallagga@gmail.com';
+const SUBSCRIPTION_DEFAULT_ADMIN_EMAIL = 'ruubewallaga@gmail.com';
 
 function addCalendarMonthsUtc(startDate: Date, months: number): Date {
   const result = new Date(startDate.getTime());
@@ -2008,7 +2015,7 @@ async function fetchAdminEmailsWithUserToken(idToken: string): Promise<string[]>
     const values = data.fields?.adminEmails?.arrayValue?.values || [];
     const list = values
       .map((v) => String(v.stringValue || '').trim().toLowerCase())
-      .filter(Boolean);
+      .filter((e) => Boolean(e) && e !== 'ruubewallagga@gmail.com');
     if (!list.includes(SUBSCRIPTION_DEFAULT_ADMIN_EMAIL)) {
       list.push(SUBSCRIPTION_DEFAULT_ADMIN_EMAIL);
     }
@@ -2065,7 +2072,6 @@ async function verifySubscriptionCaller(req: express.Request): Promise<
 
     if (
       hasAdminClaim ||
-      decoded.uid === SUBSCRIPTION_DEFAULT_ADMIN_UID ||
       email === SUBSCRIPTION_DEFAULT_ADMIN_EMAIL
     ) {
       return {

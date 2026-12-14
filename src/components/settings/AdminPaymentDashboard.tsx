@@ -1688,12 +1688,12 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
               {/* Binance Pay Settings */}
               <div className="p-4 rounded-xl bg-amber-500/8 border border-amber-500/30 space-y-3">
                 <p className="text-xs font-extrabold text-amber-700 dark:text-amber-300">
-                  Binance Pay Configuration (Email / UID, Payment Link &amp; QR Code)
+                  Binance Pay Configuration (Binance Pay ID, Payment Link &amp; QR Code)
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      Binance Email / UID
+                      Binance Pay ID
                     </label>
                     <input
                       type="text"

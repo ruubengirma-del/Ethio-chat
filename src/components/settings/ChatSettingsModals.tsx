@@ -311,7 +311,7 @@ export const ChatBackupModal: React.FC<{ isOpen: boolean; onClose: () => void }>
   );
 };
 
-/* 4. Font Style Picker Modal (10 Beautiful Fonts for Entire App) */
+/* 4. Font Style Picker Modal (30 Beautiful Fonts for Entire App) */
 export const FontStyleModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
   const { userProfile, updateUserProfileData } = useAuth();
   const { t } = useLanguage();
@@ -340,7 +340,9 @@ export const FontStyleModal: React.FC<{ isOpen: boolean; onClose: () => void }> 
         <div className="px-5 py-4 border-b border-slate-100 dark:border-purple-950/40 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-[#7560DF]" />
-            <h3 className="font-bold text-base text-slate-900 dark:text-white">{t('fontStyle')} (10)</h3>
+            <h3 className="font-bold text-base text-slate-900 dark:text-white">
+              {t('fontStyle')} ({FONT_STYLES.length})
+            </h3>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-purple-900/30">
             <X className="w-5 h-5" />

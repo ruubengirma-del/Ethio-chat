@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState } from 'react';
 import { AppLanguage } from '../types';
-import { TRANSLATIONS } from '../lib/i18n';
+import { SUPPORTED_LANGUAGES, TRANSLATIONS } from '../lib/i18n';
 
 interface LanguageContextType {
   language: AppLanguage;
@@ -16,7 +16,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [language, setLanguageState] = useState<AppLanguage>(() => {
     try {
       const saved = localStorage.getItem(LANG_STORAGE_KEY) as AppLanguage | null;
-      if (saved === 'en' || saved === 'om' || saved === 'am') {
+      if (saved && SUPPORTED_LANGUAGES.some((l) => l.code === saved)) {
         return saved;
       }
     } catch {

@@ -19,7 +19,10 @@ import {
   ShieldAlert,
   Volume2,
   X,
+  Minimize2,
+  Maximize2,
 } from 'lucide-react';
+import { useBackHandler } from '../../lib/backNavigation';
 import {
   acquireMediaWithFallback,
   acquireVideoTrackOnly,
@@ -83,6 +86,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [iceConnected, setIceConnected] = useState(false);
   const [allowRelayFallback, setAllowRelayFallback] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -105,6 +109,14 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const isVideo = (liveCall?.callType || call?.callType) === 'video';
   const callId = call?.callId || '';
   const peerUserId = isCaller ? (liveCall?.calleeId || call?.calleeId || '') : (liveCall?.callerId || call?.callerId || '');
+
+  useEffect(() => {
+    setIsMinimized(false);
+  }, [callId]);
+
+  useBackHandler(Boolean(call && liveCall && !isMinimized), () => {
+    setIsMinimized(true);
+  });
 
   const enqueueSignaling = useCallback((fn: () => Promise<void>) => {
     signalingChainRef.current = signalingChainRef.current.then(fn).catch(() => {});
@@ -190,7 +202,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     }
   }, []);
 
-  // Keep local PiP video element attached reliably even if mounted after stream acquisition
+  // Keep local PiP video element attached reliably even if mounted after stream acquisition or minimize toggle
   useEffect(() => {
     const el = localVideoRef.current;
     if (!el) return;
@@ -200,12 +212,12 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     } else {
       el.srcObject = null;
     }
-  }, [localStreamState, cameraOff, isVideo]);
+  }, [localStreamState, cameraOff, isVideo, isMinimized]);
 
-  // Re-sync remote video when remoteVideoRef mounts or callType updates
+  // Re-sync remote video when remoteVideoRef mounts, callType updates, or view toggles minimize/expand
   useEffect(() => {
     syncRemoteMediaElements();
-  }, [isVideo, hasRemoteVideo, syncRemoteMediaElements]);
+  }, [isVideo, hasRemoteVideo, isMinimized, syncRemoteMediaElements]);
 
   const flushPendingIce = async (pc: RTCPeerConnection) => {
     if (!pc.remoteDescription) return;
@@ -884,6 +896,182 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const showRelayRemoteVideo = Boolean(!showP2PRemoteVideo && remoteRelayFrame);
   const showAnyRemoteVideo = showP2PRemoteVideo || showRelayRemoteVideo;
 
+  if (isMinimized) {
+    const statusLabel =
+      liveCall.status === 'active'
+        ? mediaConnected
+          ? formatDuration(elapsedSec)
+          : 'Connecting...'
+        : liveCall.status === 'ringing'
+        ? isCaller
+          ? 'Ringing...'
+          : 'Incoming...'
+        : liveCall.status;
+
+    return (
+      <div className="fixed bottom-20 right-3 left-3 sm:left-auto z-[85] pointer-events-none flex justify-end">
+        {/* Keep dedicated audio sink mounted continuously so call audio never drops while minimized */}
+        <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
+        {isVideo ? (
+          <div className="pointer-events-auto w-36 sm:w-40 rounded-2xl overflow-hidden bg-slate-950/95 backdrop-blur-md border border-[#7560DF]/70 shadow-2xl text-white flex flex-col">
+            <div
+              onClick={() => {
+                if (audioBlocked) unlockAudioPlayback();
+                setIsMinimized(false);
+              }}
+              className="relative h-44 bg-slate-900 cursor-pointer flex items-center justify-center overflow-hidden"
+            >
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedData={() => setRemoteVideoDecoded(true)}
+                onPlaying={() => setRemoteVideoDecoded(true)}
+                className={`w-full h-full object-cover ${showP2PRemoteVideo ? '' : 'opacity-0'}`}
+              />
+              {showRelayRemoteVideo && remoteRelayFrame && (
+                <img
+                  src={remoteRelayFrame}
+                  alt={peerName}
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              )}
+              {!showAnyRemoteVideo && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center bg-slate-900">
+                  <img
+                    src={peerPhoto || `https://api.dicebear.com/7.x/bottts/svg?seed=${peerUsername}`}
+                    alt={peerName}
+                    className="w-14 h-14 rounded-full object-cover ring-2 ring-[#7560DF] mb-1.5"
+                  />
+                  <span className="text-[11px] font-bold truncate max-w-full">{peerName}</span>
+                </div>
+              )}
+
+              <div className="absolute top-0 inset-x-0 px-2 py-1.5 bg-gradient-to-b from-black/80 to-transparent flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1 text-[10px] font-bold truncate">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span className="truncate">{peerName}</span>
+                </span>
+                <span className="text-[10px] font-mono text-[#B09EFC] shrink-0">{statusLabel}</span>
+              </div>
+
+              {audioBlocked && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    unlockAudioPlayback();
+                  }}
+                  className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-extrabold flex items-center gap-1"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>Sound</span>
+                </button>
+              )}
+            </div>
+
+            <div className="px-2 py-1.5 bg-[#141028] border-t border-white/10 flex items-center justify-between gap-1">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className={`p-1.5 rounded-full transition-colors ${
+                  micMuted ? 'bg-rose-500/30 text-rose-300' : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+                title={micMuted ? 'Unmute' : 'Mute'}
+              >
+                {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMinimized(false)}
+                className="p-1.5 rounded-full bg-[#7560DF]/30 hover:bg-[#7560DF]/50 text-[#B09EFC]"
+                title="Expand Call"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleEndCall(!isCaller && liveCall.status === 'ringing' ? 'declined' : 'ended')}
+                className="p-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white"
+                title="End Call"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="pointer-events-auto w-full sm:w-80 rounded-2xl bg-[#16122e]/95 backdrop-blur-md border border-[#7560DF]/60 shadow-2xl px-3 py-2.5 text-white flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (audioBlocked) unlockAudioPlayback();
+                setIsMinimized(false);
+              }}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+            >
+              <div className="relative shrink-0">
+                <img
+                  src={peerPhoto || `https://api.dicebear.com/7.x/bottts/svg?seed=${peerUsername}`}
+                  alt={peerName}
+                  className="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-400"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#16122e] animate-pulse" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold truncate">{peerName}</p>
+                <p className="text-[11px] font-mono text-[#B09EFC] truncate">
+                  {audioBlocked ? 'Tap to enable audio' : `${statusLabel} · Audio Call`}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isCaller && liveCall.status === 'ringing' ? (
+                <button
+                  type="button"
+                  onClick={handleAcceptCall}
+                  className="p-2 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white"
+                  title="Accept"
+                >
+                  <Phone className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  className={`p-2 rounded-full transition-colors ${
+                    micMuted ? 'bg-rose-500/30 text-rose-300' : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                  title={micMuted ? 'Unmute' : 'Mute'}
+                >
+                  {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsMinimized(false)}
+                className="p-2 rounded-full bg-[#7560DF]/30 hover:bg-[#7560DF]/50 text-[#B09EFC]"
+                title="Expand Call"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleEndCall(!isCaller && liveCall.status === 'ringing' ? 'declined' : 'ended')}
+                className="p-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white"
+                title="End Call"
+              >
+                <PhoneOff className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       onClick={audioBlocked ? unlockAudioPlayback : undefined}
@@ -903,13 +1091,25 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => handleEndCall('ended')}
-          className="p-2 rounded-full bg-white/10 hover:bg-white/20"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsMinimized(true)}
+            className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white"
+            title="Minimize"
+            aria-label="Minimize call"
+          >
+            <Minimize2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleEndCall(!isCaller && liveCall.status === 'ringing' ? 'declined' : 'ended')}
+            className="p-2 rounded-full bg-white/10 hover:bg-rose-600/80"
+            title="End Call"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Tap to enable sound banner if mobile browser blocked async audio autoplay */}

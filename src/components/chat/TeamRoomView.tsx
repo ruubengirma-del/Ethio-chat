@@ -78,6 +78,7 @@ interface TeamRoomViewProps {
   team: Team;
   onBack: () => void;
   onViewProfile: (userId: string) => void;
+  onOpenLiveStage?: (team: Team, members: TeamMember[]) => void;
 }
 
 interface PendingTeamAttachment {
@@ -93,6 +94,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   team,
   onBack,
   onViewProfile,
+  onOpenLiveStage,
 }) => {
   const { userProfile, allUsers, nowTickMs } = useAuth();
   const { t } = useLanguage();
@@ -750,7 +752,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
       facingMode: 'user',
     });
     const now = new Date().toISOString();
-    await updateDoc(doc(db, 'teams', liveTeam.teamId), {
+    const nextTeamState: Team = {
+      ...liveTeam,
       liveRoom: {
         active: true,
         mode,
@@ -759,8 +762,16 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
         startedAt: now,
       },
       updatedAt: now,
+    };
+    await updateDoc(doc(db, 'teams', liveTeam.teamId), {
+      liveRoom: nextTeamState.liveRoom,
+      updatedAt: now,
     }).catch(() => {});
-    setIsLiveStageOpen(true);
+    if (onOpenLiveStage) {
+      onOpenLiveStage(nextTeamState, members);
+    } else {
+      setIsLiveStageOpen(true);
+    }
   };
 
   // Owner ONLY: Save Team Name, Photo, and Description (Admin CANNOT change Team Name or Photo)
@@ -967,7 +978,11 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                   facingMode: 'user',
                 });
               }
-              setIsLiveStageOpen(true);
+              if (onOpenLiveStage) {
+                onOpenLiveStage(liveTeam, members);
+              } else {
+                setIsLiveStageOpen(true);
+              }
             }}
             className="px-3.5 py-1.5 rounded-full bg-white text-[#7560DF] text-xs font-extrabold hover:bg-white/90 shrink-0"
           >

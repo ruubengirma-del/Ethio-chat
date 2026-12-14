@@ -27,7 +27,7 @@ import {
 } from '../types';
 
 export const OWNER_EMAIL = 'ruubengirma@gmail.com';
-export const DEFAULT_ADMIN_EMAIL = 'ruubewallagga@gmail.com';
+export const DEFAULT_ADMIN_EMAIL = 'ruubewallaga@gmail.com';
 export const PREMIUM_PAYMENT_REQUESTS_COLLECTION = 'premium_payment_requests';
 
 export const PAYMENT_CONFIRMATION_MESSAGE =
@@ -46,7 +46,7 @@ export const DEFAULT_SUBSCRIPTION_CONFIG: SubscriptionConfig = {
   telebirrAccountName: 'Roben Girma',
   cbeAccountNumber: '1000767624728',
   cbeAccountName: 'Ruben Girma',
-  binanceUid: 'Ruubewallaga@gmail.com',
+  binanceUid: '1024662988',
   binancePaymentLink: '',
   binanceQrCodeUrl: '',
   subscriptionsEnabled: true,
@@ -1071,7 +1071,7 @@ export async function saveOwnerAdminRoles(
   const normalizedSet = new Set<string>([DEFAULT_ADMIN_EMAIL]);
   adminEmails.forEach((e) => {
     const clean = e.trim().toLowerCase();
-    if (clean && clean !== OWNER_EMAIL) {
+    if (clean && clean !== OWNER_EMAIL && clean !== 'ruubewallagga@gmail.com') {
       normalizedSet.add(clean);
     }
   });

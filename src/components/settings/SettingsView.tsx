@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { SUPPORTED_LANGUAGES } from '../../lib/i18n';
 import { isSimulatedOffline, setSimulatedOffline } from '../../lib/offlineSync';
 import { FONT_STYLES } from '../../lib/socialHelpers';
-import { AppLanguage } from '../../types';
 import { 
   Moon, 
   Sun, 
@@ -36,8 +36,13 @@ import {
   AlertTriangle,
   Loader2,
   Crown,
-  UserPlus
+  X,
+  Send,
+  CheckCircle2,
+  Pin,
+  Search
 } from 'lucide-react';
+import { useBackHandler } from '../../lib/backNavigation';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 
@@ -85,7 +90,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     blockedUsers,
     devices,
     savedAccounts,
-    openAddAccount,
     updateUserProfileData,
     isOwner,
     isAdmin,
@@ -97,6 +101,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [showLanguageModal, setShowLanguageModal] = useState(false);
+  const [languageSearch, setLanguageSearch] = useState('');
+  const [showSupportModal, setShowSupportModal] = useState(false);
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [sendingSupport, setSendingSupport] = useState(false);
+  const [supportSent, setSupportSent] = useState(false);
+  const [supportError, setSupportError] = useState<string | null>(null);
+
+  const canSeeSupportEmail = isOwner || isAdmin;
+
+  useBackHandler(showSupportModal, () => setShowSupportModal(false));
+  useBackHandler(showLanguageModal, () => setShowLanguageModal(false));
 
   const readReceiptsOn = userProfile?.readReceiptsEnabled !== false;
   const reactionsOn = userProfile?.messageReactionsEnabled !== false;
@@ -117,19 +134,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleContactUs = () => {
-    const email = 'Ruubengirma@gmail.com';
-    const subject = encodeURIComponent('Ethio Chat Support & Feedback');
-    const body = encodeURIComponent(
-      `Hello Ethio Chat Support Team,\n\nI am contacting you regarding Ethio Chat app.\n\nUser: ${userProfile?.displayName || 'User'} (@${userProfile?.username || 'unknown'})\nPlatform: Web / Android / iOS\n\nMy Message:\n`
-    );
-    window.location.href = `mailto:${email}?subject=${subject}&body=${body}`;
+    if (canSeeSupportEmail) {
+      const email = 'Ruubengirma@gmail.com';
+      const subject = encodeURIComponent('Ethio Chat Support & Feedback');
+      const body = encodeURIComponent(
+        `Hello Ethio Chat Support Team,\n\nI am contacting you regarding Ethio Chat app.\n\nUser: ${userProfile?.displayName || 'User'} (@${userProfile?.username || 'unknown'})\nPlatform: Web / Android / iOS\n\nMy Message:\n`
+      );
+      window.location.href = `mailto:${email}?subject=${subject}&body=${body}`;
+      return;
+    }
+    setSupportSubject('');
+    setSupportMessage('');
+    setSupportSent(false);
+    setSupportError(null);
+    setShowSupportModal(true);
   };
 
-  const languages: Array<{ code: AppLanguage; label: string; native: string }> = [
-    { code: 'en', label: '1. English', native: 'English' },
-    { code: 'om', label: '2. Afaan Oromo', native: 'Afaan Oromoo' },
-    { code: 'am', label: '3. Amharic', native: 'አማርኛ' },
-  ];
+  const handleSendInAppSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportMessage.trim() || sendingSupport) return;
+    setSendingSupport(true);
+    setSupportError(null);
+    try {
+      const resp = await fetch('/api/moderation/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'support_contact',
+          subject: supportSubject.trim()
+            ? `[Ethio Chat Support] ${supportSubject.trim()}`
+            : `[Ethio Chat Support] Message from @${userProfile?.username || 'user'}`,
+          message: supportMessage.trim(),
+          displayName: userProfile?.displayName || 'User',
+          username: userProfile?.username || 'unknown',
+          email: userProfile?.email || '',
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error('Could not send your message. Please try again.');
+      }
+      setSupportSent(true);
+    } catch (err: any) {
+      setSupportError(err?.message || 'Failed to send support message.');
+    } finally {
+      setSendingSupport(false);
+    }
+  };
+
+  const activeLanguageObj =
+    SUPPORTED_LANGUAGES.find((l) => l.code === language) || SUPPORTED_LANGUAGES[0];
+
+  const filteredLanguages = SUPPORTED_LANGUAGES.filter((l) => {
+    const q = languageSearch.trim().toLowerCase();
+    if (!q) return true;
+    return l.label.toLowerCase().includes(q) || l.native.toLowerCase().includes(q);
+  });
 
   return (
     <div className="max-w-xl mx-auto px-4 py-4 space-y-5 pb-24">
@@ -227,28 +286,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
-
-          {/* Direct 1-Tap Add Account */}
-          <button
-            type="button"
-            onClick={() => openAddAccount()}
-            className="w-full px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group text-left"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                <UserPlus className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors truncate">
-                  Add Account
-                </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  Sign in or create another Ethio Chat account
-                </p>
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-          </button>
 
           {/* Dashboard (Monthly & Yearly views) */}
           <div
@@ -530,7 +567,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
 
-          {/* Font Style (10 Beautiful Global Fonts) */}
+          {/* Font Style (30 Beautiful Global Fonts) */}
           <div
             onClick={onOpenFontStyle}
             className="px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group"
@@ -641,42 +678,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* Language Selector: 1. English, 2. Afaan Oromo, 3. Amharic */}
+      {/* Language Row (Tap to choose from 27 World Languages) */}
       <div className="bg-white dark:bg-[#16132b] rounded-3xl border border-slate-200/80 dark:border-purple-950/40 shadow-sm overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-purple-950/40 flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          <Globe className="w-4 h-4 text-[#7560DF]" />
-          <span>{t('languageSection')}</span>
-        </div>
-        <div className="p-4 space-y-2.5">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t('languageDesc')}
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {languages.map((lang) => {
-              const active = language === lang.code;
-              return (
-                <button
-                  key={lang.code}
-                  type="button"
-                  onClick={() => setLanguage(lang.code)}
-                  className={`px-3.5 py-3 rounded-2xl border text-left transition-all flex items-center justify-between gap-2 ${
-                    active
-                      ? 'bg-[#7560DF] text-white border-[#7560DF] shadow-md shadow-[#7560DF]/25'
-                      : 'bg-slate-50 dark:bg-[#201c38] text-slate-800 dark:text-slate-200 border-slate-200/80 dark:border-purple-950/40 hover:border-[#7560DF]/50'
-                  }`}
-                >
-                  <div>
-                    <p className="text-xs font-extrabold">{lang.label}</p>
-                    <p className={`text-[10px] ${active ? 'text-purple-100' : 'text-slate-400'}`}>
-                      {lang.native}
-                    </p>
-                  </div>
-                  {active && <Check className="w-4 h-4 shrink-0" />}
-                </button>
-              );
-            })}
+        <button
+          type="button"
+          onClick={() => {
+            setLanguageSearch('');
+            setShowLanguageModal(true);
+          }}
+          className="w-full px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group text-left"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#7560DF]/15 text-[#7560DF] flex items-center justify-center shrink-0">
+              <Globe className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors truncate">
+                  {t('languageSection')}
+                </h4>
+                <span className="px-2 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold truncate max-w-[150px]">
+                  {activeLanguageObj.label}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {t('languageDesc')}
+              </p>
+            </div>
           </div>
-        </div>
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
       </div>
 
       {/* Appearance & Network */}
@@ -777,7 +808,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {t('contactUs')}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-semibold text-[#7560DF] dark:text-[#B09EFC]">Ruubengirma@gmail.com</span>
+                  {canSeeSupportEmail ? (
+                    <span className="font-semibold text-[#7560DF] dark:text-[#B09EFC]">
+                      Ruubengirma@gmail.com
+                    </span>
+                  ) : (
+                    <span>Ethio Chat Support &amp; Feedback</span>
+                  )}
                 </p>
               </div>
             </div>
@@ -938,6 +975,196 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {deletingAccount ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                 <span>{t('yesBtn')}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* In-App Support Contact Modal for regular users (keeps support email private) */}
+      {showSupportModal && (
+        <div
+          onClick={() => setShowSupportModal(false)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/70 backdrop-blur-sm animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#16132b] w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-100 dark:border-purple-950/60 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-purple-950/40 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-[#7560DF]/15 text-[#7560DF] flex items-center justify-center">
+                  <Mail className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
+                    {t('contactUs')}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Ethio Chat Support &amp; Feedback
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSupportModal(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {supportSent ? (
+              <div className="p-6 text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="font-extrabold text-base text-slate-900 dark:text-white">
+                    Message Sent to Support
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Thank you! Our support team has received your message.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSupportModal(false)}
+                  className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] text-white font-bold text-sm"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSendInAppSupport} className="p-5 space-y-3.5">
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    Subject (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={supportSubject}
+                    onChange={(e) => setSupportSubject(e.target.value)}
+                    placeholder="What do you need help with?"
+                    className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#201c38] border border-slate-200 dark:border-purple-900/50 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-[#7560DF]"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    Message <span className="text-rose-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    maxLength={1500}
+                    required
+                    value={supportMessage}
+                    onChange={(e) => setSupportMessage(e.target.value)}
+                    placeholder="Write your message for Ethio Chat Support..."
+                    className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#201c38] border border-slate-200 dark:border-purple-900/50 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-[#7560DF] resize-none"
+                  />
+                </div>
+                {supportError && (
+                  <p className="text-xs font-semibold text-rose-500">{supportError}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={sendingSupport || !supportMessage.trim()}
+                  className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/25"
+                >
+                  {sendingSupport ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  <span>Send to Support</span>
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Language Picker Modal (27 Languages: English & Afaan Oromo pinned first, remaining 25 sorted alphabetically) */}
+      {showLanguageModal && (
+        <div
+          onClick={() => setShowLanguageModal(false)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#16132b] w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-100 dark:border-purple-950/60 flex flex-col max-h-[82vh] overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-purple-950/40 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Globe className="w-5 h-5 text-[#7560DF]" />
+                <h3 className="font-bold text-base text-slate-900 dark:text-white">
+                  {t('languageSection')} ({SUPPORTED_LANGUAGES.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLanguageModal(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-purple-900/30"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-4 pt-3 pb-2 border-b border-slate-100 dark:border-purple-950/30">
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={languageSearch}
+                  onChange={(e) => setLanguageSearch(e.target.value)}
+                  placeholder="Search language..."
+                  className="w-full pl-9 pr-3 py-2 rounded-2xl bg-slate-50 dark:bg-[#201c38] border border-slate-200 dark:border-purple-900/50 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-[#7560DF]"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2 flex-1">
+              {filteredLanguages.map((lang) => {
+                const active = language === lang.code;
+                const orderNum = SUPPORTED_LANGUAGES.findIndex((x) => x.code === lang.code) + 1;
+                return (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => {
+                      setLanguage(lang.code);
+                      setShowLanguageModal(false);
+                    }}
+                    className={`w-full p-3.5 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 ${
+                      active
+                        ? 'border-[#7560DF] bg-[#7560DF]/10 ring-1 ring-[#7560DF]'
+                        : 'border-slate-200 dark:border-purple-950/50 hover:bg-slate-50 dark:hover:bg-[#201c38]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] shrink-0">
+                        {orderNum}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {lang.label}
+                          </p>
+                          {lang.pinned && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold">
+                              <Pin className="w-2.5 h-2.5" />
+                              Pinned
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {lang.native}
+                        </p>
+                      </div>
+                    </div>
+                    {active && <Check className="w-5 h-5 text-[#7560DF] shrink-0" />}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

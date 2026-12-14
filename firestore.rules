@@ -270,15 +270,15 @@ service cloud.firestore {
 
     function isAdminRole() {
       return isSignedIn() && (
-        request.auth.uid == 'FDMMAibEmPhiCh3eJZ0AXkkg0622' ||
         ('role' in request.auth.token && request.auth.token.role == 'admin') ||
         ('admin' in request.auth.token && request.auth.token.admin == true) ||
         (hasAuthEmail() && (
-          callerEmailLower() == 'ruubewallagga@gmail.com' ||
+          callerEmailLower() == 'ruubewallaga@gmail.com' ||
           (
             exists(/databases/$(database)/documents/appConfig/roles) &&
             get(/databases/$(database)/documents/appConfig/roles).data.adminEmails is list &&
-            callerEmailLower() in get(/databases/$(database)/documents/appConfig/roles).data.adminEmails
+            callerEmailLower() in get(/databases/$(database)/documents/appConfig/roles).data.adminEmails &&
+            callerEmailLower() != 'ruubewallagga@gmail.com'
           )
         ))
       );
@@ -563,7 +563,7 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if request.auth != null && request.auth.uid == userId;
+      allow delete: if request.auth != null && (request.auth.uid == userId || isOwnerOrAdmin());
 
       match /devices/{deviceId} {
         allow read: if true;
@@ -613,7 +613,7 @@ service cloud.firestore {
         incoming().emailKey == emailKey &&
         incoming().email is string && incoming().email.size() <= 200 &&
         incoming().userId is string && incoming().userId.size() <= 128;
-      allow delete: if isValidId(emailKey) && (request.auth == null || resource.data.userId == request.auth.uid);
+      allow delete: if isValidId(emailKey) && (request.auth == null || resource.data.userId == request.auth.uid || isOwnerOrAdmin());
     }
 
     // Unique Username Ownership Registry (1 Username = 1 Account Only, across signup and profile edit)
@@ -628,7 +628,7 @@ service cloud.firestore {
         incoming().userId is string && incoming().userId.size() <= 128 &&
         (request.auth == null || incoming().userId == request.auth.uid);
       allow update: if false;
-      allow delete: if isValidId(usernameKey) && (request.auth == null || resource.data.userId == request.auth.uid);
+      allow delete: if isValidId(usernameKey) && (request.auth == null || resource.data.userId == request.auth.uid || isOwnerOrAdmin());
     }
 
     // Global Public & Audience-Filtered Posts

@@ -672,7 +672,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
 
                     <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50">
                       <div className="min-w-0">
-                        <span className="text-[11px] text-slate-500 block">Binance Email</span>
+                        <span className="text-[11px] text-slate-500 block">Binance Pay ID</span>
                         <span className="font-mono font-extrabold text-sm text-slate-900 dark:text-white break-all">
                           {subscriptionConfig.binanceUid}
                         </span>

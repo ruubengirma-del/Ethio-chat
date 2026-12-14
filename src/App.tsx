@@ -13,6 +13,7 @@ import { CreateTeamModal } from './components/chat/CreateTeamModal';
 import { TeamRoomView } from './components/chat/TeamRoomView';
 import { GroupViewModal } from './components/feed/GroupViewModal';
 import { CallModal } from './components/chat/CallModal';
+import { TeamLiveStageModal } from './components/chat/TeamLiveStageModal';
 import { primeMediaStream } from './lib/mediaPermissions';
 import { ProfileView } from './components/profile/ProfileView';
 import { SettingsView } from './components/settings/SettingsView';
@@ -64,7 +65,7 @@ import {
   updateDoc,
   getDoc
 } from 'firebase/firestore';
-import { CallSession, ChatParticipant, ChatRoom, Post, SocialGroup, Team } from './types';
+import { CallSession, ChatParticipant, ChatRoom, Post, SocialGroup, Team, TeamMember } from './types';
 import { AlertTriangle, ShieldAlert, Mail, LogOut, Bell, BellRing, X } from 'lucide-react';
 
 type ActiveChatState =
@@ -176,6 +177,8 @@ const MainAppContent: React.FC = () => {
   useEffect(() => {
     setAdminDashboardDismissed(false);
     setIsPaymentDashboardOpen(false);
+    setActiveCall(null);
+    setActiveTeamLiveStage(null);
   }, [currentUser?.uid]);
 
   useEffect(() => {
@@ -188,6 +191,10 @@ const MainAppContent: React.FC = () => {
   const [twoStepSessionTick, setTwoStepSessionTick] = useState<number>(0);
 
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
+  const [activeTeamLiveStage, setActiveTeamLiveStage] = useState<{
+    team: Team;
+    members: TeamMember[];
+  } | null>(null);
 
   // Navigation badge counters: Chat unread people, Home new following posters, Video new videos, All Users new follows
   const [unreadChatPeopleCount, setUnreadChatPeopleCount] = useState<number>(0);
@@ -855,6 +862,9 @@ const MainAppContent: React.FC = () => {
             team={activeChat.team}
             onBack={() => setActiveChat(null)}
             onViewProfile={handleViewProfile}
+            onOpenLiveStage={(stageTeam, stageMembers) =>
+              setActiveTeamLiveStage({ team: stageTeam, members: stageMembers })
+            }
           />
         );
       }
@@ -1284,6 +1294,16 @@ const MainAppContent: React.FC = () => {
         />
       )}
 
+      {/* Active Team Live Voice/Video Stage Modal (persists across tabs when minimized) */}
+      {activeTeamLiveStage && userProfile && (
+        <TeamLiveStageModal
+          team={activeTeamLiveStage.team}
+          currentUser={userProfile}
+          members={activeTeamLiveStage.members}
+          onClose={() => setActiveTeamLiveStage(null)}
+        />
+      )}
+
       {/* Two-Step Verification / App Lock / Fingerprint Security Enforcement */}
       {currentUser && userProfile && (() => {
         void twoStepSessionTick;
@@ -1368,15 +1388,26 @@ const MainAppContent: React.FC = () => {
               </p>
             </div>
             <div className="space-y-2 pt-2">
-              <a
-                href={`mailto:${ADMIN_MODERATION_EMAIL}?subject=${encodeURIComponent(
-                  `Account Suspension Appeal (@${userProfile.username})`
-                )}`}
-                className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/25"
-              >
-                <Mail className="w-4 h-4" />
-                <span>Appeal to {ADMIN_MODERATION_EMAIL}</span>
-              </a>
+              {isOwner || isAdmin ? (
+                <a
+                  href={`mailto:${ADMIN_MODERATION_EMAIL}?subject=${encodeURIComponent(
+                    `Account Suspension Appeal (@${userProfile.username})`
+                  )}`}
+                  className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/25"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>Appeal to {ADMIN_MODERATION_EMAIL}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsWarningModalOpen(true)}
+                  className="w-full py-3 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/25"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>Submit Appeal to Support</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => signOut()}

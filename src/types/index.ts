@@ -1,7 +1,15 @@
 export type MediaType = 'none' | 'image' | 'video';
 export type MessageType = 'text' | 'image' | 'audio' | 'video' | 'file' | 'post';
 export type MessageStatus = 'pending' | 'sent' | 'error';
-export type AppLanguage = 'en' | 'om' | 'am';
+export type AppLanguage =
+  | 'en' | 'om'
+  | 'af' | 'sq' | 'am' | 'ar' | 'hy' | 'az' | 'bn' | 'bg' | 'my' | 'ca'
+  | 'zh' | 'hr' | 'cs' | 'da' | 'nl' | 'tl' | 'fi' | 'fr' | 'ka' | 'de'
+  | 'el' | 'gu' | 'ha' | 'he' | 'hi' | 'hu' | 'ig' | 'id' | 'ga' | 'it'
+  | 'ja' | 'jv' | 'kn' | 'kk' | 'km' | 'ko' | 'ku' | 'ms' | 'ml' | 'mr'
+  | 'mn' | 'ne' | 'no' | 'ps' | 'fa' | 'pl' | 'pt' | 'pa' | 'ro' | 'ru'
+  | 'sr' | 'si' | 'sk' | 'so' | 'es' | 'sw' | 'sv' | 'ta' | 'te' | 'th'
+  | 'ti' | 'tr' | 'uk' | 'ur' | 'uz' | 'vi' | 'yo' | 'zu';
 export type AudienceVisibility = 'public' | 'private' | 'close_friends' | 'select_friends';
 
 export interface UserProfile {

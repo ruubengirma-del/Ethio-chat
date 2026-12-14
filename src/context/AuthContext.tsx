@@ -59,6 +59,7 @@ import {
   emailToRegistryId,
   getClientDeviceDetails, 
   getOrCreateDeviceId,
+  REMOVED_ACCOUNT_IDS,
   toNotificationMillis,
 } from '../lib/socialHelpers';
 import {
@@ -839,7 +840,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
       const list: UserProfile[] = [];
       snapshot.forEach(d => {
-        list.push(d.data() as UserProfile);
+        const prof = d.data() as UserProfile;
+        if (REMOVED_ACCOUNT_IDS.has(d.id) || REMOVED_ACCOUNT_IDS.has(prof.userId)) {
+          return;
+        }
+        list.push(prof);
       });
       setAllUsers(list);
     }, (err) => {
@@ -863,7 +868,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (snap.exists()) {
           const data = snap.data() as Partial<SubscriptionConfig>;
           const rawBinance = typeof data.binanceUid === 'string' ? data.binanceUid.trim() : '';
-          const shouldMigrateLegacyBinance = !rawBinance || rawBinance === '1024662988';
+          const rawBinanceLower = rawBinance.toLowerCase();
+          const shouldMigrateLegacyBinance =
+            !rawBinance ||
+            rawBinanceLower === 'ruubewallaga@gmail.com' ||
+            rawBinanceLower === 'ruubengirma@gmail.com';
           const resolvedBinance = shouldMigrateLegacyBinance
             ? DEFAULT_SUBSCRIPTION_CONFIG.binanceUid
             : rawBinance;
@@ -879,7 +888,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
 
           if (
-            rawBinance === '1024662988' &&
+            shouldMigrateLegacyBinance &&
             (auth.currentUser?.email || '').trim().toLowerCase() === OWNER_EMAIL
           ) {
             updateDoc(doc(db, 'appConfig', 'subscription'), {
@@ -968,13 +977,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as AdminRolesConfig;
-          const list = Array.isArray(data.adminEmails)
+          const rawList = Array.isArray(data.adminEmails)
             ? data.adminEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
             : [];
+          const hasLegacyAdmin = rawList.includes('ruubewallagga@gmail.com');
+          const list = rawList.filter((e) => e !== 'ruubewallagga@gmail.com');
           if (!list.includes(DEFAULT_ADMIN_EMAIL)) {
             list.unshift(DEFAULT_ADMIN_EMAIL);
           }
           setAdminEmails(list);
+
+          if (
+            (hasLegacyAdmin || !rawList.includes(DEFAULT_ADMIN_EMAIL)) &&
+            (auth.currentUser?.email || '').trim().toLowerCase() === OWNER_EMAIL
+          ) {
+            updateDoc(doc(db, 'appConfig', 'roles'), {
+              adminEmails: list,
+              updatedAt: new Date().toISOString(),
+              updatedByEmail: OWNER_EMAIL,
+            }).catch(() => {});
+          }
         } else {
           setAdminEmails([DEFAULT_ADMIN_EMAIL]);
         }
@@ -990,6 +1012,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Track handled auto-expirations so Firestore writes aren't repeated on every tick
   const selfExpiredAttemptRef = React.useRef<Set<string>>(new Set());
   const adminExpiredSweepKeyRef = React.useRef<string>('');
+  const removedAccountsCleanedRef = React.useRef<string>('');
+
+  // Idempotent cleanup of permanently removed test/duplicate accounts when owner/admin signs in
+  useEffect(() => {
+    const verifiedRole =
+      serverVerifiedRole && serverVerifiedRole.uid === currentUser?.uid
+        ? serverVerifiedRole.role
+        : 'user';
+    if (
+      !firebaseAuthUser ||
+      !currentUser ||
+      firebaseAuthUser.uid !== currentUser.uid ||
+      (verifiedRole !== 'owner' && verifiedRole !== 'admin') ||
+      removedAccountsCleanedRef.current === currentUser.uid
+    ) {
+      return;
+    }
+    removedAccountsCleanedRef.current = currentUser.uid;
+    const removedIds = Array.from(REMOVED_ACCOUNT_IDS);
+
+    (async () => {
+      for (const targetUid of removedIds) {
+        await deleteDoc(doc(db, 'users', targetUid)).catch(() => {});
+      }
+      try {
+        const testLockSnap = await getDoc(doc(db, 'usernameLocks', 'test'));
+        if (testLockSnap.exists() && REMOVED_ACCOUNT_IDS.has(testLockSnap.data()?.userId)) {
+          await deleteDoc(testLockSnap.ref).catch(() => {});
+        }
+      } catch {}
+      for (const emailKey of ['test@example.com', 'user_a_mwn41dkh@ethiochat.test', 'ruubeoro@gmail.com']) {
+        try {
+          const lockSnap = await getDoc(doc(db, 'emailLocks', emailToRegistryId(emailKey)));
+          if (lockSnap.exists() && REMOVED_ACCOUNT_IDS.has(lockSnap.data()?.userId)) {
+            await deleteDoc(lockSnap.ref).catch(() => {});
+          }
+        } catch {}
+      }
+      try {
+        const postsSnap = await getDocs(query(collection(db, 'posts'), where('authorId', 'in', removedIds)));
+        await Promise.all(postsSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+      try {
+        const storiesSnap = await getDocs(query(collection(db, 'stories'), where('authorId', 'in', removedIds)));
+        await Promise.all(storiesSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+      } catch {}
+    })().catch(() => {});
+  }, [firebaseAuthUser?.uid, currentUser?.uid, serverVerifiedRole]);
 
   // Periodically invoke backend lifecycle sync (expiration + 7d/1d reminders) while verified Owner/Admin is signed in
   useEffect(() => {

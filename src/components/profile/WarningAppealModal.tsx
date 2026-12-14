@@ -23,8 +23,9 @@ interface WarningAppealModalProps {
 }
 
 export const WarningAppealModal: React.FC<WarningAppealModalProps> = ({ isOpen, onClose }) => {
-  const { userProfile } = useAuth();
+  const { userProfile, isOwner, isAdmin } = useAuth();
   const { t } = useLanguage();
+  const canSeeModerationEmail = isOwner || isAdmin;
 
   const [appealMessage, setAppealMessage] = useState('');
   const [photoEvidenceUrl, setPhotoEvidenceUrl] = useState('');
@@ -148,7 +149,7 @@ export const WarningAppealModal: React.FC<WarningAppealModalProps> = ({ isOpen, 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/75 backdrop-blur-sm animate-in fade-in duration-150"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/75 backdrop-blur-sm animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -183,14 +184,18 @@ export const WarningAppealModal: React.FC<WarningAppealModalProps> = ({ isOpen, 
               <CheckCircle2 className="w-8 h-8" />
             </div>
             <h4 className="font-extrabold text-base text-slate-900 dark:text-white">
-              Your appeal has been sent to {ADMIN_MODERATION_EMAIL}!
+              {canSeeModerationEmail
+                ? `Your appeal has been sent to ${ADMIN_MODERATION_EMAIL}!`
+                : 'Your appeal has been sent to Ethio Chat Support!'}
             </h4>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              {submitted.emailSent
-                ? `Your appeal has been emailed directly to ${ADMIN_MODERATION_EMAIL} and saved for review.`
-                : `Your appeal was saved to the Moderation Inbox for ${ADMIN_MODERATION_EMAIL}. Server SMTP is not configured yet — you can also send via your email app below.`}
+              {canSeeModerationEmail
+                ? submitted.emailSent
+                  ? `Your appeal has been emailed directly to ${ADMIN_MODERATION_EMAIL} and saved for review.`
+                  : `Your appeal was saved to the Moderation Inbox for ${ADMIN_MODERATION_EMAIL}. Server SMTP is not configured yet — you can also send via your email app below.`
+                : 'Your appeal has been submitted and saved for moderation review.'}
             </p>
-            {!submitted.emailSent && (
+            {canSeeModerationEmail && !submitted.emailSent && (
               <a
                 href={submitted.mailtoHref}
                 className="w-full py-2.5 px-4 rounded-2xl bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] font-bold text-xs flex items-center justify-center gap-2"
@@ -256,7 +261,9 @@ export const WarningAppealModal: React.FC<WarningAppealModalProps> = ({ isOpen, 
               {/* Appeal / Defense Form */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Send your appeal &amp; evidence to {ADMIN_MODERATION_EMAIL}
+                  {canSeeModerationEmail
+                    ? `Send your appeal & evidence to ${ADMIN_MODERATION_EMAIL}`
+                    : 'Send your appeal & evidence to Ethio Chat Support'}
                 </label>
                 <textarea
                   value={appealMessage}
