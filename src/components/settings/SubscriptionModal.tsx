@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
-  Building2,
   Check,
   CheckCircle2,
   Clock,
@@ -14,7 +13,6 @@ import {
   QrCode,
   Send,
   ShieldAlert,
-  Smartphone,
   Upload,
   Wallet,
   X,
@@ -23,11 +21,10 @@ import {
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
-import { PaymentMethod, PaymentRequest, SubscriptionPackage } from '../../types';
+import { PaymentRequest, SubscriptionPackage } from '../../types';
 import {
   PAYMENT_CONFIRMATION_MESSAGE,
-  formatCurrencyEtb,
-  formatCurrencyUsd,
+  formatCurrencyUsdt,
   isSubscriptionActive,
   submitSubscriptionPayment,
 } from '../../lib/subscriptionHelpers';
@@ -48,8 +45,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
   } = useAuth();
 
   const [selectedPackage, setSelectedPackage] = useState<SubscriptionPackage | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('telebirr');
-  const [transactionId, setTransactionId] = useState('');
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotPreview, setScreenshotPreview] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -86,8 +81,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
   useEffect(() => {
     if (!isOpen) {
       setSelectedPackage(null);
-      setPaymentMethod('telebirr');
-      setTransactionId('');
       setScreenshotFile(null);
       setScreenshotPreview('');
       setErrorMsg('');
@@ -133,14 +126,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
     });
   };
 
-  const handleMethodChange = (next: PaymentMethod) => {
-    setPaymentMethod(next);
-    setErrorMsg('');
-    if (next === 'binance') {
-      setTransactionId('');
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile || !selectedPackage) return;
@@ -151,13 +136,11 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
       const created = await submitSubscriptionPayment({
         userProfile,
         selectedPackage,
-        method: paymentMethod,
-        transactionId: paymentMethod === 'binance' ? undefined : transactionId,
+        method: 'binance',
         screenshotFile,
         requireScreenshot: subscriptionConfig.requireScreenshot !== false,
       });
       setSubmittedConfirmation(created);
-      setTransactionId('');
       setScreenshotFile(null);
       if (screenshotPreview) {
         URL.revokeObjectURL(screenshotPreview);
@@ -213,7 +196,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {selectedPackage
-                  ? `${selectedPackage.label} · ${formatCurrencyUsd(selectedPackage.priceUsd)} (${formatCurrencyEtb(selectedPackage.priceEtb)})`
+                  ? `${selectedPackage.label} · ${formatCurrencyUsdt(selectedPackage.priceUsd)}`
                   : 'Premium membership & Gold Verified Badge'}
               </p>
             </div>
@@ -331,18 +314,13 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                 <div className="flex justify-between">
                   <span className="text-slate-500">Method</span>
                   <span className="font-bold uppercase text-slate-900 dark:text-white">
-                    {submittedConfirmation.method === 'cbe'
-                      ? 'CBE Bank'
-                      : submittedConfirmation.method === 'binance'
-                      ? 'Binance Pay'
-                      : 'Telebirr'}
+                    Binance Pay
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Amount</span>
                   <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                    {formatCurrencyUsd(submittedConfirmation.amountUsd)} (
-                    {formatCurrencyEtb(submittedConfirmation.amountEtb)})
+                    {formatCurrencyUsdt(submittedConfirmation.amountUsd)}
                   </span>
                 </div>
                 {submittedConfirmation.transactionId && (
@@ -394,18 +372,13 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                 <div className="flex justify-between">
                   <span className="text-slate-500">Payment Method</span>
                   <span className="font-bold uppercase text-slate-900 dark:text-white">
-                    {pendingPayment.method === 'cbe'
-                      ? 'CBE Bank'
-                      : pendingPayment.method === 'binance'
-                      ? 'Binance Pay'
-                      : 'Telebirr'}
+                    {pendingPayment.method === 'binance' ? 'Binance Pay' : pendingPayment.method}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Amount</span>
                   <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatCurrencyUsd(pendingPayment.amountUsd)} (
-                    {formatCurrencyEtb(pendingPayment.amountEtb)})
+                    {formatCurrencyUsdt(pendingPayment.amountUsd)}
                   </span>
                 </div>
                 {pendingPayment.transactionId && (
@@ -467,8 +440,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Stand out across Profiles, Posts, Comments, and Chats with an official Gold
-                  Verified Badge. Choose a package below and pay via Telebirr, CBE Bank, or Binance
-                  Pay.
+                  Verified Badge. Choose a package below and pay in USDT via Binance Pay.
                 </p>
               </div>
 
@@ -496,10 +468,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
                           )}
                         </div>
                         <p className="text-base font-extrabold text-[#7560DF] dark:text-[#B09EFC] tabular-nums">
-                          {formatCurrencyUsd(pkg.priceUsd)}{' '}
-                          <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                            ({formatCurrencyEtb(pkg.priceEtb)})
-                          </span>
+                          {formatCurrencyUsdt(pkg.priceUsd)}
                         </p>
                       </div>
 
@@ -520,243 +489,108 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({ isOpen, on
               </div>
             </div>
           ) : (
-            /* Step 2: Payment Page (Telebirr / CBE Bank / Binance Pay) */
+            /* Step 2: Payment Page (Binance Pay · USDT Only) */
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Payment Option Selector */}
+              {/* Payment Method Header */}
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                  Choose Payment Method
+                  Payment Method
                 </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'telebirr', label: 'Telebirr', icon: Smartphone },
-                      { id: 'cbe', label: 'CBE Bank', icon: Building2 },
-                      { id: 'binance', label: 'Binance', icon: Wallet },
-                    ] as const
-                  ).map((opt) => {
-                    const Icon = opt.icon;
-                    const active = paymentMethod === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleMethodChange(opt.id)}
-                        className={`p-3 rounded-2xl border text-center transition-all flex flex-col items-center gap-1.5 ${
-                          active
-                            ? 'bg-[#7560DF] text-white border-[#7560DF] shadow-md shadow-[#7560DF]/25'
-                            : 'bg-slate-50 dark:bg-[#1c1836] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-purple-950/50 hover:border-[#7560DF]/50'
-                        }`}
-                      >
-                        <Icon className="w-5 h-5" />
-                        <span className="text-xs font-extrabold">{opt.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="p-3 rounded-2xl border bg-[#7560DF] text-white border-[#7560DF] shadow-md shadow-[#7560DF]/25 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Wallet className="w-5 h-5" />
+                    <span className="text-xs font-extrabold">Binance Pay (USDT)</span>
+                  </div>
+                  <span className="text-xs font-extrabold tabular-nums">
+                    {formatCurrencyUsdt(selectedPackage.priceUsd)}
+                  </span>
                 </div>
               </div>
 
-              {/* Payment Instructions Box */}
-              {paymentMethod === 'telebirr' && (
-                <div className="p-4 rounded-2xl bg-emerald-500/8 border border-emerald-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                      Telebirr Payment Details
-                    </span>
-                    <span className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatCurrencyEtb(selectedPackage.priceEtb)}
+              {/* Binance Pay Instructions Box */}
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    Binance Pay Details
+                  </span>
+                  <span className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
+                    {formatCurrencyUsdt(selectedPackage.priceUsd)}
+                  </span>
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-slate-500 dark:text-slate-400">Payment Method</span>
+                    <span className="font-extrabold text-slate-900 dark:text-white">
+                      Binance Pay
                     </span>
                   </div>
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50">
-                      <div>
-                        <span className="text-[11px] text-slate-500 block">Account Number</span>
-                        <span className="font-mono font-extrabold text-sm text-slate-900 dark:text-white tabular-nums">
-                          {subscriptionConfig.telebirrAccountNumber}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopy(subscriptionConfig.telebirrAccountNumber, 'telebirr')
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#252046] hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1"
-                      >
-                        {copiedKey === 'telebirr' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-slate-500 dark:text-slate-400">Account Name</span>
-                      <span className="font-extrabold text-slate-900 dark:text-white">
-                        {subscriptionConfig.telebirrAccountName}
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50">
+                    <div className="min-w-0">
+                      <span className="text-[11px] text-slate-500 block">Binance Pay ID</span>
+                      <span className="font-mono font-extrabold text-sm text-slate-900 dark:text-white break-all">
+                        {subscriptionConfig.binanceUid}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(subscriptionConfig.binanceUid, 'binance')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 transition-colors shrink-0"
+                    >
+                      {copiedKey === 'binance' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
                   </div>
-                </div>
-              )}
 
-              {paymentMethod === 'cbe' && (
-                <div className="p-4 rounded-2xl bg-purple-500/8 border border-purple-500/30 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-purple-700 dark:text-purple-300">
-                      CBE Bank Transfer Details
-                    </span>
-                    <span className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatCurrencyEtb(selectedPackage.priceEtb)}
-                    </span>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50">
-                      <div>
-                        <span className="text-[11px] text-slate-500 block">Account Number</span>
-                        <span className="font-mono font-extrabold text-sm text-slate-900 dark:text-white tabular-nums">
-                          {subscriptionConfig.cbeAccountNumber}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(subscriptionConfig.cbeAccountNumber, 'cbe')}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#252046] hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1"
-                      >
-                        {copiedKey === 'cbe' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-slate-500 dark:text-slate-400">Account Name</span>
-                      <span className="font-extrabold text-slate-900 dark:text-white">
-                        {subscriptionConfig.cbeAccountName}
+                  {subscriptionConfig.binancePaymentLink && (
+                    <a
+                      href={subscriptionConfig.binancePaymentLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2.5 px-3 rounded-xl bg-white dark:bg-[#17132e] border border-amber-500/40 hover:border-amber-500 text-amber-700 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Binance Payment Link</span>
+                    </a>
+                  )}
+
+                  {subscriptionConfig.binanceQrCodeUrl && (
+                    <div className="p-3 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50 flex flex-col items-center gap-2">
+                      <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                        <QrCode className="w-3.5 h-3.5" />
+                        Scan Binance Pay QR Code
                       </span>
+                      <img
+                        src={subscriptionConfig.binanceQrCodeUrl}
+                        alt="Binance Pay QR Code"
+                        className="w-40 h-40 object-contain rounded-lg bg-white p-1"
+                      />
                     </div>
-                  </div>
+                  )}
                 </div>
-              )}
 
-              {paymentMethod === 'binance' && (
-                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
-                      Binance Pay Details
-                    </span>
-                    <span className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatCurrencyUsd(selectedPackage.priceUsd)} USDT
-                    </span>
-                  </div>
-
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-slate-500 dark:text-slate-400">Payment Method</span>
-                      <span className="font-extrabold text-slate-900 dark:text-white">
-                        Binance Pay
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50">
-                      <div className="min-w-0">
-                        <span className="text-[11px] text-slate-500 block">Binance Pay ID</span>
-                        <span className="font-mono font-extrabold text-sm text-slate-900 dark:text-white break-all">
-                          {subscriptionConfig.binanceUid}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(subscriptionConfig.binanceUid, 'binance')}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center gap-1 transition-colors shrink-0"
-                      >
-                        {copiedKey === 'binance' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-
-                    {subscriptionConfig.binancePaymentLink && (
-                      <a
-                        href={subscriptionConfig.binancePaymentLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white dark:bg-[#17132e] border border-amber-500/40 hover:border-amber-500 text-amber-700 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Open Binance Payment Link</span>
-                      </a>
-                    )}
-
-                    {subscriptionConfig.binanceQrCodeUrl && (
-                      <div className="p-3 rounded-xl bg-white dark:bg-[#17132e] border border-slate-200/80 dark:border-purple-950/50 flex flex-col items-center gap-2">
-                        <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                          <QrCode className="w-3.5 h-3.5" />
-                          Scan Binance Pay QR Code
-                        </span>
-                        <img
-                          src={subscriptionConfig.binanceQrCodeUrl}
-                          alt="Binance Pay QR Code"
-                          className="w-40 h-40 object-contain rounded-lg bg-white p-1"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                    Please send the exact{' '}
-                    <span className="font-bold tabular-nums">
-                      {formatCurrencyUsd(selectedPackage.priceUsd)} USDT
-                    </span>{' '}
-                    payment using <strong>Binance Pay</strong> to{' '}
-                    <span className="font-mono font-bold break-all">{subscriptionConfig.binanceUid}</span>,
-                    then upload your payment confirmation screenshot below. Payments stay{' '}
-                    <strong>PENDING</strong> until our Owner or Admin verifies the transfer directly
-                    in Binance.
-                  </p>
-                </div>
-              )}
-
-              {/* Transaction ID input ONLY for Telebirr and CBE Bank */}
-              {(paymentMethod === 'telebirr' || paymentMethod === 'cbe') && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
-                    Transaction ID <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={transactionId}
-                    onChange={(e) => setTransactionId(e.target.value)}
-                    placeholder={
-                      paymentMethod === 'telebirr'
-                        ? 'Enter Telebirr Transaction ID (e.g. BL74K92X1M)'
-                        : 'Enter CBE Transaction / Reference ID'
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1d1936] border border-slate-200 dark:border-purple-950/60 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#7560DF] font-mono"
-                    required
-                  />
-                </div>
-              )}
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  Please send the exact{' '}
+                  <span className="font-bold tabular-nums">
+                    {formatCurrencyUsdt(selectedPackage.priceUsd)}
+                  </span>{' '}
+                  payment using <strong>Binance Pay</strong> to{' '}
+                  <span className="font-mono font-bold break-all">{subscriptionConfig.binanceUid}</span>,
+                  then upload your payment confirmation screenshot below. Payments stay{' '}
+                  <strong>PENDING</strong> until our Owner or Admin verifies the transfer directly
+                  in Binance.
+                </p>
+              </div>
 
               {/* Payment Screenshot Upload */}
               <div>

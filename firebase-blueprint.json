@@ -54,6 +54,9 @@
         "premiumExpiryDate": { "type": "string", "description": "ISO timestamp when premium subscription expires" },
         "subscriptionDuration": { "type": "number", "description": "Approved subscription duration in calendar months" },
         "approvedPaymentId": { "type": "string", "maxLength": 128, "description": "Payment request ID that activated/extended premium" },
+        "verifiedSearchPriority": { "type": "boolean", "description": "Verified Benefit toggle for ranking higher in user search results" },
+        "verifiedFeaturedProfile": { "type": "boolean", "description": "Verified Benefit toggle for appearing in Featured Profiles spotlight" },
+        "verifiedProfileTheme": { "type": "string", "enum": ["default", "royal_gold", "sapphire_crown", "emerald_aurora", "crimson_velvet", "obsidian_luxe"], "description": "Exclusive profile design theme for active Verified users" },
         "createdAt": { "type": "string", "description": "ISO timestamp" },
         "updatedAt": { "type": "string", "description": "ISO timestamp" }
       },
@@ -543,9 +546,27 @@
         "username": { "type": "string", "maxLength": 50 },
         "displayName": { "type": "string", "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 500000 },
+        "blockerId": { "type": "string" },
+        "blockerUsername": { "type": "string", "maxLength": 50 },
+        "blockerDisplayName": { "type": "string", "maxLength": 100 },
+        "blockerPhotoURL": { "type": "string", "maxLength": 500000 },
         "createdAt": { "type": "string" }
       },
       "required": ["blockedUserId", "username", "displayName"]
+    },
+    "BlockedByUser": {
+      "title": "BlockedByUser",
+      "description": "Mirror record allowing a blocked user to view who blocked them",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string" },
+        "blockedUserId": { "type": "string" },
+        "username": { "type": "string", "maxLength": 50 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["blockerId", "blockedUserId", "username", "displayName"]
     },
     "Call": {
       "title": "Call",
@@ -810,6 +831,7 @@
     "/users/{userId}": { "schema": "User", "description": "Registered user accounts and profiles" },
     "/users/{userId}/devices/{deviceId}": { "schema": "DeviceSession", "description": "Logged-in devices for an account" },
     "/users/{userId}/blocked/{blockedUserId}": { "schema": "BlockedUser", "description": "Users blocked by this user" },
+    "/users/{userId}/blockedBy/{blockerUserId}": { "schema": "BlockedByUser", "description": "Users who blocked this user" },
     "/users/{userId}/rubgpt/{messageId}": { "schema": "RubGPTMessage", "description": "Persisted RubGPT AI conversation messages per user" },
     "/users/{userId}/fcmTokens/{tokenId}": { "schema": "FcmToken", "description": "Firebase Cloud Messaging push notification tokens per user device" },
     "/emailLocks/{emailKey}": { "schema": "EmailLock", "description": "Unique email ownership registry preventing duplicate accounts per email" },

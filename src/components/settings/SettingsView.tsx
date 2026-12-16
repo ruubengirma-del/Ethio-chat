@@ -49,6 +49,7 @@ import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 interface SettingsViewProps {
   onNavigateToProfile: () => void;
   onOpenSubscription: () => void;
+  onOpenVerifiedBenefits: () => void;
   onOpenCreateGroup: () => void;
   onOpenSwitchAccount: () => void;
   onOpenDashboard: () => void;
@@ -68,6 +69,7 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({ 
   onNavigateToProfile,
   onOpenSubscription,
+  onOpenVerifiedBenefits,
   onOpenCreateGroup,
   onOpenSwitchAccount,
   onOpenDashboard,
@@ -88,6 +90,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     signOut,
     deleteAccount,
     blockedUsers,
+    blockedByUsers,
     devices,
     savedAccounts,
     updateUserProfileData,
@@ -261,6 +264,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
           </div>
 
+          {/* Verified Benefits */}
+          {(() => {
+            const hasActiveVerified = Boolean(userProfile && isUserGoldVerified(userProfile.userId));
+            return (
+              <div
+                onClick={onOpenVerifiedBenefits}
+                className="px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      hasActiveVerified
+                        ? 'bg-gradient-to-br from-sky-500 to-[#7560DF] text-white shadow-md shadow-sky-500/20'
+                        : 'bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {hasActiveVerified ? (
+                      <Sparkles className="w-5 h-5" />
+                    ) : (
+                      <Lock className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors truncate">
+                        {t('verifiedBenefits')}
+                      </h4>
+                      {hasActiveVerified ? (
+                        <span className="px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[10px] font-extrabold uppercase tracking-wide">
+                          Unlocked
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                          <Lock className="w-2.5 h-2.5" />
+                          Verified
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {t('verifiedBenefitsDesc')}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </div>
+            );
+          })()}
+
           {/* Switch Account / Add Account */}
           <div
             onClick={onOpenSwitchAccount}
@@ -381,6 +432,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px] font-extrabold">
                     {blockedUsers.length}
                   </span>
+                  {blockedByUsers.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-extrabold">
+                      {blockedByUsers.length} blocked you
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {t('blockedUsersDesc')}

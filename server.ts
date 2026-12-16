@@ -2614,6 +2614,227 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
   }
 });
 
+const ALLOWED_VERIFIED_PROFILE_THEMES = new Set([
+  'default',
+  'royal_gold',
+  'sapphire_crown',
+  'emerald_aurora',
+  'crimson_velvet',
+  'obsidian_luxe',
+]);
+
+app.post('/api/verified-benefits/settings', async (req, res) => {
+  const verified = await verifySubscriptionCaller(req);
+  if (!verified.ok) {
+    res.status(verified.status).json({ error: verified.error });
+    return;
+  }
+
+  try {
+    const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(verified.uid)}`;
+    const subResp = await fetch(subUrl, {
+      headers: { Authorization: `Bearer ${verified.idToken}` },
+    });
+
+    if (!subResp.ok) {
+      res.status(403).json({
+        error: 'An active Verified subscription is required to customize Verified Benefits.',
+        code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+      });
+      return;
+    }
+
+    const subJson = (await subResp.json()) as { fields?: Record<string, any> };
+    const subFields = subJson.fields || {};
+    const status = readRestString(subFields, 'status').toLowerCase();
+    const expiresAtIso =
+      readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
+    const expiresAtMs =
+      readRestNumber(subFields, 'expiresAtMs') ||
+      (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
+
+    if (status !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
+      res.status(403).json({
+        error:
+          'Your Verified subscription has expired or is inactive. Renew your subscription to restore access to Verified Benefits.',
+        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+      });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const searchPriority =
+      typeof body.verifiedSearchPriority === 'boolean' ? body.verifiedSearchPriority : true;
+    const featuredProfile =
+      typeof body.verifiedFeaturedProfile === 'boolean' ? body.verifiedFeaturedProfile : true;
+    const rawTheme = String(body.verifiedProfileTheme || 'royal_gold').trim();
+    if (!ALLOWED_VERIFIED_PROFILE_THEMES.has(rawTheme)) {
+      res.status(400).json({ error: 'Invalid Verified profile theme selection.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const patched = await patchFirestoreRestDoc(
+      `users/${encodeURIComponent(verified.uid)}`,
+      {
+        verifiedSearchPriority: { booleanValue: searchPriority },
+        verifiedFeaturedProfile: { booleanValue: featuredProfile },
+        verifiedProfileTheme: { stringValue: rawTheme },
+        updatedAt: { stringValue: nowIso },
+      },
+      verified.idToken
+    );
+
+    if (!patched) {
+      res.status(500).json({ error: 'Unable to save Verified Benefits preferences.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      verifiedSearchPriority: searchPriority,
+      verifiedFeaturedProfile: featuredProfile,
+      verifiedProfileTheme: rawTheme,
+      updatedAt: nowIso,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update Verified Benefits settings.',
+    });
+  }
+});
+
+app.get('/api/blocks/incoming', async (req, res) => {
+  const verified = await verifySubscriptionCaller(req);
+  if (!verified.ok) {
+    res.status(verified.status).json({ error: verified.error });
+    return;
+  }
+
+  try {
+    const uid = verified.uid;
+    const byBlockerId = new Map<
+      string,
+      {
+        blockerId: string;
+        username: string;
+        displayName: string;
+        photoURL?: string;
+        createdAt: string;
+      }
+    >();
+
+    // 1. Read direct blockedBy mirror subcollection
+    const blockedByUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users/${encodeURIComponent(uid)}/blockedBy?pageSize=200`;
+    const blockedByResp = await fetch(blockedByUrl, {
+      headers: { Authorization: `Bearer ${verified.idToken}` },
+    }).catch(() => null);
+
+    if (blockedByResp && blockedByResp.ok) {
+      const json = (await blockedByResp.json()) as {
+        documents?: Array<{ name: string; fields?: Record<string, any> }>;
+      };
+      for (const docItem of json.documents || []) {
+        const f = docItem.fields || {};
+        const blockerId = readRestString(f, 'blockerId') || docItem.name.split('/').pop() || '';
+        if (!blockerId || blockerId === uid) continue;
+        byBlockerId.set(blockerId, {
+          blockerId,
+          username: readRestString(f, 'username') || 'user',
+          displayName: readRestString(f, 'displayName') || 'Ethio Chat User',
+          ...(readRestString(f, 'photoURL') ? { photoURL: readRestString(f, 'photoURL') } : {}),
+          createdAt: readRestString(f, 'createdAt') || new Date(0).toISOString(),
+        });
+      }
+    }
+
+    // 2. Discover historical/legacy blocks via batchGet on /users/{otherUid}/blocked/{uid}
+    const usersUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users?pageSize=300`;
+    const usersResp = await fetch(usersUrl, {
+      headers: { Authorization: `Bearer ${verified.idToken}` },
+    }).catch(() => null);
+
+    if (usersResp && usersResp.ok) {
+      const usersJson = (await usersResp.json()) as {
+        documents?: Array<{ name: string; fields?: Record<string, any> }>;
+      };
+      const userProfileMap = new Map<
+        string,
+        { username: string; displayName: string; photoURL?: string }
+      >();
+      const candidateOtherIds: string[] = [];
+
+      for (const uDoc of usersJson.documents || []) {
+        const f = uDoc.fields || {};
+        const otherId = readRestString(f, 'userId') || uDoc.name.split('/').pop() || '';
+        if (!otherId || otherId === uid) continue;
+        const uname = readRestString(f, 'username') || 'user';
+        const dname = readRestString(f, 'displayName') || uname;
+        const photo = readRestString(f, 'photoURL');
+        userProfileMap.set(otherId, {
+          username: uname,
+          displayName: dname,
+          ...(photo ? { photoURL: photo } : {}),
+        });
+        if (!byBlockerId.has(otherId)) {
+          candidateOtherIds.push(otherId);
+        }
+      }
+
+      const baseDocPrefix = `projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents`;
+      const batchGetUrl = `https://firestore.googleapis.com/v1/${baseDocPrefix}:batchGet`;
+
+      for (let i = 0; i < candidateOtherIds.length; i += 100) {
+        const chunk = candidateOtherIds.slice(i, i + 100);
+        const docNames = chunk.map((otherId) => `${baseDocPrefix}/users/${otherId}/blocked/${uid}`);
+        const batchResp = await fetch(batchGetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${verified.idToken}`,
+          },
+          body: JSON.stringify({ documents: docNames }),
+        }).catch(() => null);
+
+        if (!batchResp || !batchResp.ok) continue;
+        const batchResults = (await batchResp.json()) as Array<{
+          found?: { name: string; fields?: Record<string, any> };
+        }>;
+        if (!Array.isArray(batchResults)) continue;
+
+        for (const item of batchResults) {
+          if (!item.found) continue;
+          const parts = item.found.name.split('/');
+          // .../documents/users/{otherId}/blocked/{uid}
+          const blockedIdx = parts.lastIndexOf('blocked');
+          const otherId = blockedIdx >= 1 ? parts[blockedIdx - 1] : '';
+          if (!otherId || otherId === uid) continue;
+          const f = item.found.fields || {};
+          const profile = userProfileMap.get(otherId);
+          byBlockerId.set(otherId, {
+            blockerId: otherId,
+            username: readRestString(f, 'blockerUsername') || profile?.username || 'user',
+            displayName: readRestString(f, 'blockerDisplayName') || profile?.displayName || 'Ethio Chat User',
+            ...((readRestString(f, 'blockerPhotoURL') || profile?.photoURL)
+              ? { photoURL: readRestString(f, 'blockerPhotoURL') || profile?.photoURL }
+              : {}),
+            createdAt: readRestString(f, 'createdAt') || new Date(0).toISOString(),
+          });
+        }
+      }
+    }
+
+    const blockedBy = Array.from(byBlockerId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    res.json({ ok: true, blockedBy });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to fetch incoming blocks.',
+    });
+  }
+});
+
 // 9. Send Firebase Cloud Messaging (FCM) Push Notification for calls, messages, comments & @mentions
 app.post('/api/notifications/send-push', async (req, res) => {
   if (!adminReady) {

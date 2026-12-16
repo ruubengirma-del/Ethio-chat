@@ -42,8 +42,7 @@ import {
   approvePaymentRequest,
   compressReceiptImage,
   fetchPaymentScreenshot,
-  formatCurrencyEtb,
-  formatCurrencyUsd,
+  formatCurrencyUsdt,
   getRemainingDays,
   isSubscriptionActive,
   isSubscriptionExpiringSoon,
@@ -496,9 +495,14 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   ) => {
     setDraftConfig((prev) => ({
       ...prev,
-      packages: prev.packages.map((p) =>
-        p.id === pkgId ? { ...p, [field]: value } : p
-      ),
+      packages: prev.packages.map((p) => {
+        if (p.id !== pkgId) return p;
+        if (field === 'priceUsd') {
+          const usd = Number(value) || 0;
+          return { ...p, priceUsd: usd, priceEtb: Math.max(1, Math.round(usd * 130)) };
+        }
+        return { ...p, [field]: value };
+      }),
     }));
   };
 
@@ -820,10 +824,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
               Total Revenue
             </span>
             <span className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-1 block truncate">
-              {formatCurrencyEtb(metrics.totalRevenueEtb)}
-            </span>
-            <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-              {formatCurrencyUsd(metrics.totalRevenueUsd)}
+              {formatCurrencyUsdt(metrics.totalRevenueUsd)}
             </span>
           </div>
         </section>
@@ -984,7 +985,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-slate-900 dark:text-white">
-                              {rej.packageLabel} · {renderMethodLabel(rej.method)} ({formatCurrencyUsd(rej.amountUsd)} / {formatCurrencyEtb(rej.amountEtb)})
+                              {rej.packageLabel} · {renderMethodLabel(rej.method)} ({formatCurrencyUsdt(rej.amountUsd)})
                             </span>
                             <span className="text-[11px] text-slate-500 tabular-nums">
                               {formatDateTime(rej.reviewedAt || rej.submittedAt)}
@@ -1226,7 +1227,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
 
                         <div className="text-left sm:text-right shrink-0">
                           <p className="text-sm font-extrabold text-[#7560DF] dark:text-[#B09EFC] tabular-nums">
-                            {formatCurrencyUsd(req.amountUsd)} · {formatCurrencyEtb(req.amountEtb)}
+                            {formatCurrencyUsdt(req.amountUsd)}
                           </p>
                           <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
                             {req.packageLabel} · {renderMethodLabel(req.method)}
@@ -1493,7 +1494,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="font-bold text-slate-900 dark:text-white">
-                                    {rej.packageLabel} · {renderMethodLabel(rej.method)} ({formatCurrencyUsd(rej.amountUsd)} / {formatCurrencyEtb(rej.amountEtb)})
+                                    {rej.packageLabel} · {renderMethodLabel(rej.method)} ({formatCurrencyUsdt(rej.amountUsd)})
                                   </span>
                                   <span className="text-[11px] text-slate-500 tabular-nums">
                                     {formatDateTime(rej.reviewedAt || rej.submittedAt)}
@@ -1586,7 +1587,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
               {/* Subscription Packages */}
               <div className="space-y-3">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Subscription Package Prices
+                  Subscription Package Prices (USDT)
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {draftConfig.packages.map((pkg) => (
@@ -1600,88 +1601,20 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                         onChange={(e) => handleUpdatePackageField(pkg.id, 'label', e.target.value)}
                         className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-bold"
                       />
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[10px] text-slate-500 block mb-1">USD ($)</label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={pkg.priceUsd}
-                            onChange={(e) =>
-                              handleUpdatePackageField(pkg.id, 'priceUsd', Number(e.target.value))
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-bold tabular-nums"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] text-slate-500 block mb-1">ETB</label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={pkg.priceEtb}
-                            onChange={(e) =>
-                              handleUpdatePackageField(pkg.id, 'priceEtb', Number(e.target.value))
-                            }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-bold tabular-nums"
-                          />
-                        </div>
+                      <div>
+                        <label className="text-[10px] text-slate-500 block mb-1">USDT ($)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={pkg.priceUsd}
+                          onChange={(e) =>
+                            handleUpdatePackageField(pkg.id, 'priceUsd', Number(e.target.value))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-bold tabular-nums"
+                        />
                       </div>
                     </div>
                   ))}
-                </div>
-              </div>
-
-              {/* Payment Receiving Details */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#1e193a] space-y-2.5">
-                  <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-                    Telebirr Receiving Account
-                  </p>
-                  <input
-                    type="text"
-                    value={draftConfig.telebirrAccountNumber}
-                    onChange={(e) =>
-                      setDraftConfig((prev) => ({
-                        ...prev,
-                        telebirrAccountNumber: e.target.value,
-                      }))
-                    }
-                    placeholder="Telebirr Number"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-mono"
-                  />
-                  <input
-                    type="text"
-                    value={draftConfig.telebirrAccountName}
-                    onChange={(e) =>
-                      setDraftConfig((prev) => ({ ...prev, telebirrAccountName: e.target.value }))
-                    }
-                    placeholder="Telebirr Account Name"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs"
-                  />
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#1e193a] space-y-2.5">
-                  <p className="text-xs font-extrabold text-purple-600 dark:text-purple-400">
-                    CBE Bank Receiving Account
-                  </p>
-                  <input
-                    type="text"
-                    value={draftConfig.cbeAccountNumber}
-                    onChange={(e) =>
-                      setDraftConfig((prev) => ({ ...prev, cbeAccountNumber: e.target.value }))
-                    }
-                    placeholder="CBE Account Number"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs font-mono"
-                  />
-                  <input
-                    type="text"
-                    value={draftConfig.cbeAccountName}
-                    onChange={(e) =>
-                      setDraftConfig((prev) => ({ ...prev, cbeAccountName: e.target.value }))
-                    }
-                    placeholder="CBE Account Name"
-                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#141028] border border-slate-200 dark:border-purple-950/60 text-xs"
-                  />
                 </div>
               </div>
 
@@ -1889,8 +1822,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                 })()}
                 <p className="text-xs text-slate-500 truncate">
                   {renderMethodLabel(screenshotModal.payment.method)} ·{' '}
-                  {formatCurrencyUsd(screenshotModal.payment.amountUsd)} (
-                  {formatCurrencyEtb(screenshotModal.payment.amountEtb)})
+                  {formatCurrencyUsdt(screenshotModal.payment.amountUsd)}
                 </p>
               </div>
               <button

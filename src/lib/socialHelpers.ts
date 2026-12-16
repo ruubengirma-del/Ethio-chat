@@ -1051,13 +1051,18 @@ export function computeStringSimilarity(queryRaw: string, targetRaw: string): nu
 
 export function searchUsersWithFallback(
   queryText: string,
-  users: UserProfile[]
+  users: UserProfile[],
+  options?: {
+    isVerifiedBoosted?: (user: UserProfile) => boolean;
+  }
 ): { exactMatches: UserProfile[]; similarMatches: UserProfile[] } {
   const clean = normalizeSearchText(queryText);
   const compact = clean.replace(/\s+/g, '');
   if (!clean) {
     return { exactMatches: users, similarMatches: [] };
   }
+
+  const isBoosted = options?.isVerifiedBoosted || (() => false);
 
   const exactMatches = users.filter((u) => {
     const uname = normalizeSearchText(u.username);
@@ -1074,6 +1079,9 @@ export function searchUsersWithFallback(
 
   if (exactMatches.length > 0) {
     exactMatches.sort((a, b) => {
+      const aBoost = isBoosted(a) ? 1 : 0;
+      const bBoost = isBoosted(b) ? 1 : 0;
+      if (bBoost !== aBoost) return bBoost - aBoost;
       const aStarts =
         normalizeSearchText(a.username).startsWith(clean) ||
         normalizeSearchText(a.displayName).startsWith(clean)
@@ -1096,10 +1104,13 @@ export function searchUsersWithFallback(
         computeStringSimilarity(clean, u.displayName),
         computeStringSimilarity(clean, u.bio || '') * 0.85
       );
-      return { user: u, score };
+      return { user: u, score, boosted: isBoosted(u) ? 1 : 0 };
     })
     .filter((entry) => entry.score >= 0.42)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => {
+      if (b.boosted !== a.boosted) return b.boosted - a.boosted;
+      return b.score - a.score;
+    })
     .slice(0, 15)
     .map((entry) => entry.user);
 

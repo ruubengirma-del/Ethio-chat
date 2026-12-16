@@ -23,6 +23,7 @@ import {
 import { Post, UserProfile, ChatParticipant, SocialGroup } from '../../types';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
+import { isSearchPriorityActiveForUser } from '../../lib/verifiedBenefits';
 import {
   Search,
   X,
@@ -65,7 +66,8 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     blockedIds,
     nowTickMs,
     followUser,
-    unfollowUser
+    unfollowUser,
+    isUserGoldVerified
   } = useAuth();
   const { t } = useLanguage();
   const [searchTerm, setSearchTerm] = useState('');
@@ -121,8 +123,10 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
   }, [allPosts, blockedIds, currentUser?.uid]);
 
   const userSearchResult = useMemo(() => {
-    return searchUsersWithFallback(searchTerm, searchableUsers);
-  }, [searchTerm, searchableUsers]);
+    return searchUsersWithFallback(searchTerm, searchableUsers, {
+      isVerifiedBoosted: (u) => isSearchPriorityActiveForUser(u, isUserGoldVerified(u.userId)),
+    });
+  }, [searchTerm, searchableUsers, isUserGoldVerified]);
 
   const postSearchResult = useMemo(() => {
     if (!searchTerm.trim()) {
@@ -524,6 +528,12 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                               </h4>
                               <GoldVerifiedBadge userId={user.userId} size="xs" />
                               <OnlineStatusPill online={online} hidden={hideOnline} compact />
+                              {hasQuery &&
+                                isSearchPriorityActiveForUser(user, isUserGoldVerified(user.userId)) && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[10px] font-extrabold shrink-0">
+                                    Priority
+                                  </span>
+                                )}
                               {pinned && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-[10px] font-extrabold shrink-0">
                                   <Pin className="w-2.5 h-2.5" />

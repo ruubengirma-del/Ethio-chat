@@ -41,6 +41,7 @@ import {
 import { WarningAppealModal } from './components/profile/WarningAppealModal';
 import { ModerationInboxModal } from './components/settings/ModerationInboxModal';
 import { SubscriptionModal } from './components/settings/SubscriptionModal';
+import { VerifiedBenefitsModal } from './components/settings/VerifiedBenefitsModal';
 import { AdminPaymentDashboard } from './components/settings/AdminPaymentDashboard';
 import { ADMIN_MODERATION_EMAIL, getFontStack, isAudienceVisibleToUser, toNotificationMillis } from './lib/socialHelpers';
 import { readPendingEmailChangeFlow } from './lib/otpFlowPersistence';
@@ -171,6 +172,7 @@ const MainAppContent: React.FC = () => {
   const [isWarningModalOpen, setIsWarningModalOpen] = useState(false);
   const [isModerationInboxOpen, setIsModerationInboxOpen] = useState(false);
   const [isSubscriptionOpen, setIsSubscriptionOpen] = useState(false);
+  const [isVerifiedBenefitsOpen, setIsVerifiedBenefitsOpen] = useState(false);
   const [isPaymentDashboardOpen, setIsPaymentDashboardOpen] = useState(false);
   const [adminDashboardDismissed, setAdminDashboardDismissed] = useState(false);
 
@@ -950,6 +952,7 @@ const MainAppContent: React.FC = () => {
               setActiveTab('profile');
             }}
             onOpenSubscription={() => setIsSubscriptionOpen(true)}
+            onOpenVerifiedBenefits={() => setIsVerifiedBenefitsOpen(true)}
             onOpenCreateGroup={() => setIsCreateGroupModalOpen(true)}
             onOpenSwitchAccount={() => setIsSwitchAccountOpen(true)}
             onOpenDashboard={() => setIsDashboardOpen(true)}
@@ -1242,6 +1245,10 @@ const MainAppContent: React.FC = () => {
       <BlockedUsersModal
         isOpen={isBlockedOpen}
         onClose={() => setIsBlockedOpen(false)}
+        onViewProfile={(userId) => {
+          setIsBlockedOpen(false);
+          handleViewProfile(userId);
+        }}
       />
 
       <DevicesModal
@@ -1358,6 +1365,13 @@ const MainAppContent: React.FC = () => {
       <SubscriptionModal
         isOpen={isSubscriptionOpen}
         onClose={() => setIsSubscriptionOpen(false)}
+      />
+
+      {/* Verified Benefits Exclusive Settings */}
+      <VerifiedBenefitsModal
+        isOpen={isVerifiedBenefitsOpen}
+        onClose={() => setIsVerifiedBenefitsOpen(false)}
+        onOpenSubscription={() => setIsSubscriptionOpen(true)}
       />
 
       {/* Owner & Admin Premium Payment Management Dashboard */}

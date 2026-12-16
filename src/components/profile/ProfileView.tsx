@@ -16,6 +16,7 @@ import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
+import { resolveActiveVerifiedProfileTheme } from '../../lib/verifiedBenefits';
 import { 
   UserPlus, 
   Check, 
@@ -66,6 +67,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     nowTickMs,
     blockUser,
     unblockUser,
+    isUserGoldVerified,
   } = useAuth();
   const { t } = useLanguage();
 
@@ -304,6 +306,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       : t('offline')
     : null;
 
+  const isProfileVerifiedActive = isUserGoldVerified(profile.userId);
+  const activeProfileTheme = resolveActiveVerifiedProfileTheme(profile, isProfileVerifiedActive);
+
   const formatJoinDate = (isoString?: string) => {
     if (!isoString) return 'Joined recently';
     try {
@@ -344,7 +349,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       />
 
       {/* Profile Header Cover */}
-      <div className="relative h-48 sm:h-56 bg-gradient-to-r from-[#503cb3] via-[#7560DF] to-[#9986fa] overflow-hidden">
+      <div className={`relative h-48 sm:h-56 bg-gradient-to-r ${activeProfileTheme.coverGradient} overflow-hidden`}>
         {profile.coverURL && (
           <img
             src={profile.coverURL}
@@ -363,7 +368,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         )}
 
         {!profile.coverURL && (
-          <div className="absolute inset-0 opacity-15 bg-[radial-gradient(#fff_1px,transparent_1px)] [background-size:16px_16px]" />
+          <div className={`absolute inset-0 ${activeProfileTheme.coverOverlayClass}`} />
         )}
 
         {/* Change Cover button for own profile */}
@@ -404,13 +409,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* Main Profile Info Card */}
-      <div className="relative px-5 pt-0 -mt-12 bg-white dark:bg-[#16132b] rounded-t-3xl border-t border-slate-200/80 dark:border-purple-950/40 shadow-sm space-y-4">
+      <div
+        className={`relative px-5 pt-0 -mt-12 ${activeProfileTheme.cardSurfaceClass} rounded-t-3xl ${activeProfileTheme.cardBorderClass} shadow-sm space-y-4`}
+      >
         <div className="flex items-end justify-between pt-2 gap-2 flex-wrap">
           <div className="relative">
             <img
               src={profile.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${profile.username}`}
               alt={profile.displayName}
-              className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ring-4 ring-white dark:ring-[#16132b] shadow-xl bg-white"
+              className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ${activeProfileTheme.avatarRingClass} shadow-xl bg-white`}
             />
             {isMe ? (
               <>
@@ -554,6 +561,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <span>{profile.displayName}</span>
               <GoldVerifiedBadge userId={profile.userId} size="md" />
             </h2>
+            {isProfileVerifiedActive && activeProfileTheme.isPremiumExclusive && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold ${activeProfileTheme.accentChipClass}`}
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>{activeProfileTheme.name}</span>
+              </span>
+            )}
             {isMutualFriend && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#7560DF]/15 dark:bg-[#7560DF]/25 text-[#7560DF] dark:text-[#B09EFC] border border-[#7560DF]/30 text-[11px] font-extrabold">
                 <UserCheck className="w-3.5 h-3.5" />
@@ -562,7 +577,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             )}
             <OnlineStatusPill online={isProfileOnline} hidden={isOnlineHidden} />
           </div>
-          <p className="text-xs sm:text-sm font-semibold text-[#7560DF] dark:text-[#A798F8]">
+          <p className={`text-xs sm:text-sm font-semibold ${activeProfileTheme.handleTextClass}`}>
             @{profile.username}
           </p>
 

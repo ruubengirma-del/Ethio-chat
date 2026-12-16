@@ -11,6 +11,13 @@ export type AppLanguage =
   | 'sr' | 'si' | 'sk' | 'so' | 'es' | 'sw' | 'sv' | 'ta' | 'te' | 'th'
   | 'ti' | 'tr' | 'uk' | 'ur' | 'uz' | 'vi' | 'yo' | 'zu';
 export type AudienceVisibility = 'public' | 'private' | 'close_friends' | 'select_friends';
+export type VerifiedProfileThemeId =
+  | 'default'
+  | 'royal_gold'
+  | 'sapphire_crown'
+  | 'emerald_aurora'
+  | 'crimson_velvet'
+  | 'obsidian_luxe';
 
 export interface UserProfile {
   userId: string;
@@ -63,6 +70,10 @@ export interface UserProfile {
   premiumExpiryDate?: string;
   subscriptionDuration?: number;
   approvedPaymentId?: string;
+  // Verified Benefits preferences (active only while Verified subscription is active)
+  verifiedSearchPriority?: boolean;
+  verifiedFeaturedProfile?: boolean;
+  verifiedProfileTheme?: VerifiedProfileThemeId;
   createdAt: string;
   updatedAt?: string;
 }
@@ -487,6 +498,19 @@ export interface DeviceSession {
 
 export interface BlockedUserRecord {
   blockedUserId: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
+  blockerId?: string;
+  blockerUsername?: string;
+  blockerDisplayName?: string;
+  blockerPhotoURL?: string;
+  createdAt: string;
+}
+
+export interface BlockedByRecord {
+  blockerId: string;
+  blockedUserId?: string;
   username: string;
   displayName: string;
   photoURL?: string;

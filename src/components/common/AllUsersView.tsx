@@ -11,6 +11,11 @@ import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
+  isFeaturedProfileActiveForUser,
+  isSearchPriorityActiveForUser,
+  resolveActiveVerifiedProfileTheme,
+} from '../../lib/verifiedBenefits';
+import {
   Users,
   Search,
   UserPlus,
@@ -22,7 +27,8 @@ import {
   Plus,
   Loader2,
   ArrowRight,
-  Pin
+  Pin,
+  Crown
 } from 'lucide-react';
 
 interface AllUsersViewProps {
@@ -46,6 +52,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     followUser,
     unfollowUser,
     refreshDirectory,
+    isUserGoldVerified,
   } = useAuth();
   const { t } = useLanguage();
 
@@ -132,6 +139,18 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     return sortedAllUsers.filter((u) => followerIds.has(u.userId) && !followingIds.has(u.userId)).length;
   }, [sortedAllUsers, followerIds, followingIds]);
 
+  // Featured Profiles: strictly active Verified users who have Featured Profile enabled
+  const featuredProfiles = useMemo(() => {
+    return sortUsersWithPinnedFirst(
+      allUsers.filter(
+        (u) =>
+          !blockedIds.has(u.userId) &&
+          !REMOVED_ACCOUNT_IDS.has(u.userId) &&
+          isFeaturedProfileActiveForUser(u, isUserGoldVerified(u.userId))
+      )
+    );
+  }, [allUsers, blockedIds, isUserGoldVerified]);
+
   const { displayedUsers, isSimilarFallback } = useMemo(() => {
     if (filterMode === 'groups') {
       return { displayedUsers: [] as UserProfile[], isSimilarFallback: false };
@@ -158,7 +177,12 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
       return { displayedUsers: modeFiltered, isSimilarFallback: false };
     }
 
-    const res = searchUsersWithFallback(searchTerm, modeFiltered);
+    const searchOpts = {
+      isVerifiedBoosted: (u: UserProfile) =>
+        isSearchPriorityActiveForUser(u, isUserGoldVerified(u.userId)),
+    };
+
+    const res = searchUsersWithFallback(searchTerm, modeFiltered, searchOpts);
     if (res.exactMatches.length > 0) {
       return { displayedUsers: res.exactMatches, isSimilarFallback: false };
     }
@@ -166,14 +190,14 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
       return { displayedUsers: res.similarMatches, isSimilarFallback: true };
     }
     if (filterMode !== 'all') {
-      const globalRes = searchUsersWithFallback(searchTerm, sortedAllUsers);
+      const globalRes = searchUsersWithFallback(searchTerm, sortedAllUsers, searchOpts);
       const list = globalRes.exactMatches.length > 0 ? globalRes.exactMatches : globalRes.similarMatches;
       if (list.length > 0) {
         return { displayedUsers: list, isSimilarFallback: globalRes.exactMatches.length === 0 };
       }
     }
     return { displayedUsers: [], isSimilarFallback: false };
-  }, [sortedAllUsers, searchTerm, filterMode, followerIds, followingIds]);
+  }, [sortedAllUsers, searchTerm, filterMode, followerIds, followingIds, isUserGoldVerified]);
 
   const matchingGroups = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -273,6 +297,138 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
           ))}
         </div>
       </div>
+
+      {/* Featured Profiles Spotlight (Active Verified Users Only) */}
+      {filterMode !== 'groups' && (
+        <section className="rounded-3xl border border-amber-300/60 dark:border-amber-500/30 bg-gradient-to-br from-amber-50/90 via-white to-sky-50/70 dark:from-[#231b16] dark:via-[#17132c] dark:to-[#13192d] p-4 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-sm shadow-amber-500/25 shrink-0">
+                <Crown className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                  {t('featuredProfilesHeading')}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Active Verified members in the spotlight
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold shrink-0">
+              {featuredProfiles.length} Featured
+            </span>
+          </div>
+
+          {featuredProfiles.length === 0 ? (
+            <div className="rounded-2xl bg-white/75 dark:bg-[#16132b]/70 border border-amber-200/60 dark:border-amber-500/20 px-3.5 py-3 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                Active Verified subscribers who enable Featured Profile appear here automatically.
+              </span>
+            </div>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar snap-x snap-mandatory">
+              {featuredProfiles.map((user) => {
+                const isMe = user.userId === currentUser?.uid;
+                const hideOnline = Boolean(user.hideOnlineStatus);
+                const online = !hideOnline && isUserOnlineNow(user, nowTickMs);
+                const theme = resolveActiveVerifiedProfileTheme(user, true);
+                return (
+                  <div
+                    key={`featured_${user.userId}`}
+                    className={`snap-start w-56 shrink-0 rounded-2xl overflow-hidden border border-slate-200/80 dark:border-purple-900/50 shadow-sm ${theme.cardSurfaceClass} flex flex-col`}
+                  >
+                    <div
+                      onClick={() => onViewProfile(user.userId)}
+                      className={`h-14 bg-gradient-to-r ${theme.coverGradient} relative cursor-pointer`}
+                    >
+                      {user.coverURL && (
+                        <img
+                          src={user.coverURL}
+                          alt={user.displayName}
+                          className="w-full h-full object-cover opacity-85"
+                        />
+                      )}
+                      <div className={`absolute inset-0 ${theme.coverOverlayClass}`} />
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-black/45 backdrop-blur-sm text-white text-[9px] font-extrabold inline-flex items-center gap-1">
+                        <Crown className="w-2.5 h-2.5 text-amber-300" />
+                        Featured
+                      </span>
+                    </div>
+
+                    <div className="px-3 pb-3 -mt-6 relative flex-1 flex flex-col justify-between space-y-2">
+                      <div>
+                        <div
+                          onClick={() => onViewProfile(user.userId)}
+                          className="cursor-pointer flex items-end gap-2"
+                        >
+                          <div className="relative shrink-0">
+                            <img
+                              src={
+                                user.photoURL ||
+                                `https://api.dicebear.com/7.x/bottts/svg?seed=${user.username}`
+                              }
+                              alt={user.displayName}
+                              className={`w-12 h-12 rounded-full object-cover bg-white ${theme.avatarRingClass} shadow`}
+                            />
+                            <OnlineDot online={online} hidden={hideOnline} size="sm" />
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={() => onViewProfile(user.userId)}
+                          className="mt-1.5 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1 min-w-0">
+                            <h4 className="font-extrabold text-xs text-slate-900 dark:text-white truncate">
+                              {user.displayName}
+                            </h4>
+                            <GoldVerifiedBadge userId={user.userId} size="xs" />
+                          </div>
+                          <p className={`text-[11px] font-semibold truncate ${theme.handleTextClass}`}>
+                            @{user.username}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 min-h-[2rem]">
+                            {user.bio || 'Verified member on Ethio Chat'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => onViewProfile(user.userId)}
+                          className="flex-1 py-1.5 rounded-xl bg-slate-100 dark:bg-purple-950/50 hover:bg-slate-200 dark:hover:bg-purple-900/50 text-slate-800 dark:text-slate-200 text-[11px] font-bold transition-colors"
+                        >
+                          View Profile
+                        </button>
+                        {!isMe && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectUserToChat({
+                                userId: user.userId,
+                                username: user.username,
+                                displayName: user.displayName,
+                                photoURL: user.photoURL,
+                              })
+                            }
+                            className="p-1.5 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white transition-colors"
+                            title="Message"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Header + Search Input */}
       <div className="bg-white dark:bg-[#16132b] rounded-3xl p-4 border border-slate-200/80 dark:border-purple-950/40 shadow-sm space-y-3">

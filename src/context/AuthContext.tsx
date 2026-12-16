@@ -46,13 +46,15 @@ import {
   UserProfile, 
   FollowRecord, 
   BlockedUserRecord, 
+  BlockedByRecord,
   DeviceSession, 
   AppNotification, 
   SavedAccount,
   AppRole,
   SubscriptionConfig,
   UserSubscription,
-  AdminRolesConfig
+  AdminRolesConfig,
+  VerifiedProfileThemeId
 } from '../types';
 import { 
   createAppNotification, 
@@ -192,6 +194,9 @@ interface AuthContextType {
   // Block System
   blockedUsers: BlockedUserRecord[];
   blockedIds: Set<string>;
+  blockedByUsers: BlockedByRecord[];
+  blockedByLoading: boolean;
+  refreshBlockedBy: () => Promise<void>;
   blockUser: (target: { userId: string; username: string; displayName: string; photoURL?: string }) => Promise<void>;
   unblockUser: (targetUserId: string) => Promise<void>;
   // Devices System
@@ -203,7 +208,7 @@ interface AuthContextType {
   unreadNotificationsCount: number;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
-  // Premium Subscription, Gold Verified Badge & RBAC
+  // Premium Subscription, Gold Verified Badge, Verified Benefits & RBAC
   userRole: AppRole;
   isOwner: boolean;
   isAdmin: boolean;
@@ -213,6 +218,11 @@ interface AuthContextType {
   subscriptionsMap: Record<string, UserSubscription>;
   isUserGoldVerified: (userId?: string | null) => boolean;
   getUserSubscription: (userId?: string | null) => UserSubscription | null;
+  updateVerifiedBenefits: (settings: {
+    verifiedSearchPriority: boolean;
+    verifiedFeaturedProfile: boolean;
+    verifiedProfileTheme: VerifiedProfileThemeId;
+  }) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -263,6 +273,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserRecord[]>([]);
   const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
+  const [directBlockedByUsers, setDirectBlockedByUsers] = useState<BlockedByRecord[]>([]);
+  const [scannedBlockedByUsers, setScannedBlockedByUsers] = useState<BlockedByRecord[]>([]);
+  const [blockedByLoading, setBlockedByLoading] = useState<boolean>(false);
 
   const [devices, setDevices] = useState<DeviceSession[]>([]);
   const currentDeviceId = getOrCreateDeviceId();
@@ -714,7 +727,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Listen to blocked users
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      setBlockedUsers([]);
+      setBlockedIds(new Set());
+      setDirectBlockedByUsers([]);
+      setScannedBlockedByUsers([]);
+      return;
+    }
     const unsub = onSnapshot(
       collection(db, 'users', currentUser.uid, 'blocked'),
       (snapshot) => {
@@ -731,8 +750,87 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       (err) => console.warn('Blocked users listener error:', err)
     );
-    return () => unsub();
+
+    const unsubBlockedBy = onSnapshot(
+      collection(db, 'users', currentUser.uid, 'blockedBy'),
+      (snapshot) => {
+        const list: BlockedByRecord[] = [];
+        snapshot.forEach((d) => {
+          const item = d.data() as BlockedByRecord;
+          if (item && (item.blockerId || d.id)) {
+            list.push({
+              ...item,
+              blockerId: item.blockerId || d.id,
+            });
+          }
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setDirectBlockedByUsers(list);
+      },
+      () => {}
+    );
+
+    return () => {
+      unsub();
+      unsubBlockedBy();
+    };
   }, [currentUser]);
+
+  const refreshBlockedBy = React.useCallback(async () => {
+    if (!currentUser) {
+      setScannedBlockedByUsers([]);
+      return;
+    }
+    setBlockedByLoading(true);
+    try {
+      const idToken =
+        (await auth.currentUser?.getIdToken().catch(() => '')) ||
+        latestIdTokenRef.current ||
+        '';
+      if (!idToken) return;
+      const resp = await fetch('/api/blocks/incoming', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { blockedBy?: BlockedByRecord[] };
+      if (Array.isArray(data.blockedBy)) {
+        setScannedBlockedByUsers(data.blockedBy);
+      }
+    } catch {
+      // ignore incoming block refresh error
+    } finally {
+      setBlockedByLoading(false);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void refreshBlockedBy();
+  }, [currentUser, refreshBlockedBy]);
+
+  const blockedByUsers = React.useMemo(() => {
+    const merged = new Map<string, BlockedByRecord>();
+    scannedBlockedByUsers.forEach((entry) => {
+      if (entry?.blockerId) merged.set(entry.blockerId, entry);
+    });
+    directBlockedByUsers.forEach((entry) => {
+      if (entry?.blockerId) merged.set(entry.blockerId, entry);
+    });
+    // Hydrate latest display name / username / photo from allUsers if available
+    const userById = new Map(allUsers.map((u) => [u.userId, u]));
+    return Array.from(merged.values())
+      .map((entry) => {
+        const liveUser = userById.get(entry.blockerId);
+        if (!liveUser) return entry;
+        return {
+          ...entry,
+          username: liveUser.username || entry.username,
+          displayName: liveUser.displayName || entry.displayName,
+          ...(liveUser.photoURL ? { photoURL: liveUser.photoURL } : entry.photoURL ? { photoURL: entry.photoURL } : {}),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [directBlockedByUsers, scannedBlockedByUsers, allUsers]);
 
   // Listen to notifications for current user in real time (supports both recipientId and toUserId)
   useEffect(() => {
@@ -877,22 +975,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? DEFAULT_SUBSCRIPTION_CONFIG.binanceUid
             : rawBinance;
 
+          const rawPackages = Array.isArray(data.packages) ? data.packages : [];
+          const hasLegacyPackagePrices =
+            rawPackages.length === 0 ||
+            (rawPackages.length === 3 &&
+              Number(rawPackages.find((p) => p.id === 'pkg_3m')?.priceUsd) === 6 &&
+              Number(rawPackages.find((p) => p.id === 'pkg_6m')?.priceUsd) === 12 &&
+              Number(rawPackages.find((p) => p.id === 'pkg_12m')?.priceUsd) === 24);
+          const resolvedPackages = hasLegacyPackagePrices
+            ? DEFAULT_SUBSCRIPTION_CONFIG.packages
+            : rawPackages;
+
           setSubscriptionConfig({
             ...DEFAULT_SUBSCRIPTION_CONFIG,
             ...data,
             binanceUid: resolvedBinance,
-            packages:
-              Array.isArray(data.packages) && data.packages.length > 0
-                ? data.packages
-                : DEFAULT_SUBSCRIPTION_CONFIG.packages,
+            packages: resolvedPackages,
           });
 
           if (
-            shouldMigrateLegacyBinance &&
+            (shouldMigrateLegacyBinance || hasLegacyPackagePrices) &&
             (auth.currentUser?.email || '').trim().toLowerCase() === OWNER_EMAIL
           ) {
             updateDoc(doc(db, 'appConfig', 'subscription'), {
               binanceUid: DEFAULT_SUBSCRIPTION_CONFIG.binanceUid,
+              packages: resolvedPackages,
               updatedAt: new Date().toISOString(),
             }).catch(() => {});
           }
@@ -2545,19 +2652,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Block / Unblock
   const blockUser = async (target: { userId: string; username: string; displayName: string; photoURL?: string }) => {
     if (!currentUser || target.userId === currentUser.uid) return;
+    const nowIso = new Date().toISOString();
     const record: BlockedUserRecord = {
       blockedUserId: target.userId,
       username: target.username,
       displayName: target.displayName,
       ...(target.photoURL ? { photoURL: target.photoURL } : {}),
-      createdAt: new Date().toISOString(),
+      blockerId: currentUser.uid,
+      ...(userProfile?.username ? { blockerUsername: userProfile.username } : {}),
+      ...(userProfile?.displayName ? { blockerDisplayName: userProfile.displayName } : {}),
+      ...(userProfile?.photoURL ? { blockerPhotoURL: userProfile.photoURL } : {}),
+      createdAt: nowIso,
     };
     await setDoc(doc(db, 'users', currentUser.uid, 'blocked', target.userId), record);
+
+    const mirrorRecord: BlockedByRecord & { blockedUserId: string } = {
+      blockerId: currentUser.uid,
+      blockedUserId: target.userId,
+      username: userProfile?.username || 'user',
+      displayName: userProfile?.displayName || 'Ethio Chat User',
+      ...(userProfile?.photoURL ? { photoURL: userProfile.photoURL } : {}),
+      createdAt: nowIso,
+    };
+    await setDoc(doc(db, 'users', target.userId, 'blockedBy', currentUser.uid), mirrorRecord).catch(() => {});
   };
 
   const unblockUser = async (targetUserId: string) => {
     if (!currentUser) return;
     await deleteDoc(doc(db, 'users', currentUser.uid, 'blocked', targetUserId));
+    await deleteDoc(doc(db, 'users', targetUserId, 'blockedBy', currentUser.uid)).catch(() => {});
   };
 
   // Remove device session
@@ -2615,6 +2738,71 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [subscriptionsMap]
   );
 
+  const updateVerifiedBenefits = React.useCallback(
+    async (settings: {
+      verifiedSearchPriority: boolean;
+      verifiedFeaturedProfile: boolean;
+      verifiedProfileTheme: VerifiedProfileThemeId;
+    }) => {
+      if (!currentUser) {
+        throw new Error('Please sign in first.');
+      }
+      if (!isSubscriptionActive(subscriptionsMap[currentUser.uid], Date.now())) {
+        throw new Error('An active Verified subscription is required to manage Verified Benefits.');
+      }
+      const idToken =
+        (await auth.currentUser?.getIdToken(true).catch(() => '')) ||
+        latestIdTokenRef.current ||
+        '';
+      if (!idToken) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
+      const resp = await fetch('/api/verified-benefits/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(settings),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        verifiedSearchPriority?: boolean;
+        verifiedFeaturedProfile?: boolean;
+        verifiedProfileTheme?: VerifiedProfileThemeId;
+        updatedAt?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(json.error || 'Unable to save Verified Benefits settings.');
+      }
+
+      setUserProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              verifiedSearchPriority: settings.verifiedSearchPriority,
+              verifiedFeaturedProfile: settings.verifiedFeaturedProfile,
+              verifiedProfileTheme: settings.verifiedProfileTheme,
+              ...(json.updatedAt ? { updatedAt: json.updatedAt } : {}),
+            }
+          : prev
+      );
+      setAllUsers((prev) =>
+        prev.map((u) =>
+          u.userId === currentUser.uid
+            ? {
+                ...u,
+                verifiedSearchPriority: settings.verifiedSearchPriority,
+                verifiedFeaturedProfile: settings.verifiedFeaturedProfile,
+                verifiedProfileTheme: settings.verifiedProfileTheme,
+              }
+            : u
+        )
+      );
+    },
+    [currentUser, subscriptionsMap]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -2668,6 +2856,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshDirectory,
         blockedUsers,
         blockedIds,
+        blockedByUsers,
+        blockedByLoading,
+        refreshBlockedBy,
         blockUser,
         unblockUser,
         devices,
@@ -2686,6 +2877,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         subscriptionsMap,
         isUserGoldVerified,
         getUserSubscription,
+        updateVerifiedBenefits,
       }}
     >
       {children}

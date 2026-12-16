@@ -34,9 +34,9 @@ export const PAYMENT_CONFIRMATION_MESSAGE =
   'Your payment has been submitted successfully. Please wait while our team verifies your payment.';
 
 export const DEFAULT_PACKAGES: SubscriptionPackage[] = [
-  { id: 'pkg_3m', months: 3, label: '3 Months', priceUsd: 6, priceEtb: 1080 },
-  { id: 'pkg_6m', months: 6, label: '6 Months', priceUsd: 12, priceEtb: 2160 },
-  { id: 'pkg_12m', months: 12, label: '12 Months', priceUsd: 24, priceEtb: 4320 },
+  { id: 'pkg_3m', months: 3, label: '3 Months', priceUsd: 30, priceEtb: 3900 },
+  { id: 'pkg_6m', months: 6, label: '6 Months', priceUsd: 55, priceEtb: 7150 },
+  { id: 'pkg_12m', months: 12, label: '1 Year', priceUsd: 100, priceEtb: 13000 },
 ];
 
 export const DEFAULT_SUBSCRIPTION_CONFIG: SubscriptionConfig = {
@@ -144,6 +144,10 @@ export function formatCurrencyUsd(amount: number): string {
   const num = Number(amount);
   if (Number.isInteger(num)) return `$${num.toLocaleString('en-US')}`;
   return `$${num.toFixed(2)}`;
+}
+
+export function formatCurrencyUsdt(amount: number): string {
+  return `${formatCurrencyUsd(amount)} USDT`;
 }
 
 export async function compressReceiptImage(file: File): Promise<{
@@ -410,7 +414,7 @@ export async function submitSubscriptionPayment(params: {
     durationMonths: Number(selectedPackage.months),
     method,
     amountUsd: Number(selectedPackage.priceUsd),
-    amountEtb: Number(selectedPackage.priceEtb),
+    amountEtb: Math.max(1, Number(selectedPackage.priceEtb || Math.round(selectedPackage.priceUsd * 130))),
     ...(cleanTransactionId ? { transactionId: cleanTransactionId } : {}),
     ...(normalizedTxId ? { normalizedTransactionId: normalizedTxId } : {}),
     ...(resolvedScreenshotUrl ? { screenshotUrl: resolvedScreenshotUrl } : {}),
@@ -620,7 +624,7 @@ export async function approvePaymentRequest(
       actorUserId: reviewerUid,
       actorEmail: reviewerEmail,
       actorRole: role,
-      details: `${isRenewalExtension ? 'Renewed/extended' : 'Approved'} ${payment.packageLabel} (${payment.method.toUpperCase()} · ${formatCurrencyUsd(payment.amountUsd)} / ${formatCurrencyEtb(payment.amountEtb)}), expires ${expiryIso.slice(0, 10)}`,
+      details: `${isRenewalExtension ? 'Renewed/extended' : 'Approved'} ${payment.packageLabel} (${payment.method.toUpperCase()} · ${formatCurrencyUsdt(payment.amountUsd)}), expires ${expiryIso.slice(0, 10)}`,
       createdAt: reviewedAt,
     };
     tx.set(logRef, auditLog);
