@@ -8,6 +8,7 @@ import {
   UserProfile,
   TeamLiveViewer
 } from '../../types';
+import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
 import {
@@ -46,6 +47,7 @@ import {
   Eye,
   ShieldAlert,
   Volume2,
+  Volume1,
   Minimize2,
   Maximize2
 } from 'lucide-react';
@@ -56,6 +58,12 @@ import {
 } from '../../lib/mediaPermissions';
 import { DEFAULT_RTC_CONFIG, getRtcConfiguration } from '../../lib/rtcConfig';
 import { WsMediaRelay } from '../../lib/wsMediaRelay';
+import {
+  createStreamSpeakerBoostHandle,
+  getStoredCallSpeakerBoost,
+  setStoredCallSpeakerBoost,
+  SPEAKER_BOOST_GAIN,
+} from '../../lib/callAudioBoost';
 import { useBackHandler } from '../../lib/backNavigation';
 
 interface TeamLiveStageModalProps {
@@ -140,21 +148,25 @@ const SeatVideoSlot: React.FC<{
 const PeerAudioSink: React.FC<{
   stream: MediaStream;
   unlockTick: number;
+  speakerBoost: boolean;
   onAutoplayBlocked: () => void;
   onAudioPlaying: () => void;
-}> = ({ stream, unlockTick, onAutoplayBlocked, onAudioPlaying }) => {
+}> = ({ stream, unlockTick, speakerBoost, onAutoplayBlocked, onAudioPlaying }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const boostHandleRef = useRef(createStreamSpeakerBoostHandle());
+
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
     const audioTracks = stream.getAudioTracks();
     if (audioTracks.length === 0) {
       el.srcObject = null;
+      boostHandleRef.current.update(null, el, speakerBoost);
       return;
     }
-    el.srcObject = new MediaStream(audioTracks);
-    el.muted = false;
-    el.volume = 1;
+    const audioStream = new MediaStream(audioTracks);
+    el.srcObject = audioStream;
+    boostHandleRef.current.update(audioStream, el, speakerBoost);
     el.play()
       .then(() => onAudioPlaying())
       .catch((err) => {
@@ -162,7 +174,13 @@ const PeerAudioSink: React.FC<{
           onAutoplayBlocked();
         }
       });
-  }, [stream, unlockTick, onAutoplayBlocked, onAudioPlaying]);
+  }, [stream, unlockTick, speakerBoost, onAutoplayBlocked, onAudioPlaying]);
+
+  useEffect(() => {
+    return () => {
+      boostHandleRef.current.dispose();
+    };
+  }, []);
 
   return <audio ref={audioRef} autoPlay playsInline className="sr-only" />;
 };
@@ -179,6 +197,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   members,
   onClose,
 }) => {
+  const { userProfile, updateUserProfileData } = useAuth();
   const { t } = useLanguage();
   const [liveTeam, setLiveTeam] = useState<Team>(team);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -196,6 +215,10 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
 
   const [micMuted, setMicMuted] = useState(false);
+  const [speakerBoost, setSpeakerBoost] = useState<boolean>(() =>
+    getStoredCallSpeakerBoost(userProfile?.callSpeakerBoost ?? currentUser.callSpeakerBoost)
+  );
+  const speakerBoostRef = useRef(speakerBoost);
   const [cameraOn, setCameraOn] = useState(isVideoRoom);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
@@ -293,6 +316,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
       },
       onAutoplayBlocked: () => setAudioBlocked(true),
     });
+    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1);
     relayRef.current = relay;
 
     return () => {
@@ -305,6 +329,18 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
       setAllowRelayFallback(false);
     };
   }, [team.teamId, currentUser.userId]);
+
+  useEffect(() => {
+    speakerBoostRef.current = speakerBoost;
+    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1);
+  }, [speakerBoost]);
+
+  useEffect(() => {
+    if (typeof userProfile?.callSpeakerBoost === 'boolean') {
+      setSpeakerBoost(userProfile.callSpeakerBoost);
+      setStoredCallSpeakerBoost(userProfile.callSpeakerBoost);
+    }
+  }, [userProfile?.callSpeakerBoost]);
 
   useEffect(() => {
     cameraOnRef.current = cameraOn;
@@ -1425,6 +1461,14 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
     relayRef.current?.unlockAudio();
   };
 
+  const handleToggleSpeakerBoost = () => {
+    handleUnlockAllStageAudio();
+    const next = !speakerBoost;
+    setSpeakerBoost(next);
+    setStoredCallSpeakerBoost(next);
+    void updateUserProfileData({ callSpeakerBoost: next }).catch(() => {});
+  };
+
   if (isMinimized) {
     const featuredSeat =
       SEAT_NUMBERS.map((num) => seats[num]).find((s) => {
@@ -1455,6 +1499,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
               key={uid}
               stream={stream}
               unlockTick={audioUnlockTick}
+              speakerBoost={speakerBoost}
               onAutoplayBlocked={handleAutoplayBlocked}
               onAudioPlaying={handleAudioPlaying}
             />
@@ -1506,6 +1551,19 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleSpeakerBoost}
+              className={`px-2 py-1.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 transition-colors ${
+                speakerBoost
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-white/15 hover:bg-white/25 text-white'
+              }`}
+              title={speakerBoost ? 'Speaker 2x ON' : 'Speaker 2x OFF'}
+            >
+              {speakerBoost ? <Volume2 className="w-3.5 h-3.5" /> : <Volume1 className="w-3.5 h-3.5" />}
+              <span>2x</span>
+            </button>
             {mySeat !== null && (
               <button
                 type="button"
@@ -1552,6 +1610,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
             key={uid}
             stream={stream}
             unlockTick={audioUnlockTick}
+            speakerBoost={speakerBoost}
             onAutoplayBlocked={handleAutoplayBlocked}
             onAudioPlaying={handleAudioPlaying}
           />
@@ -1580,6 +1639,20 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleSpeakerBoost}
+            className={`px-2.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 min-h-[40px] transition-all ${
+              speakerBoost
+                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/25'
+                : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
+            }`}
+            title={speakerBoost ? 'Speaker 2x Boost ON' : 'Turn On Speaker 2x Boost'}
+          >
+            {speakerBoost ? <Volume2 className="w-4 h-4 shrink-0" /> : <Volume1 className="w-4 h-4 shrink-0" />}
+            <span>{speakerBoost ? '2x' : 'Speak'}</span>
+          </button>
+
           <div
             className="px-2.5 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-extrabold flex items-center gap-1.5 min-h-[40px]"
             title={`${watchingCount} ${t('watchingLiveLabel')}`}

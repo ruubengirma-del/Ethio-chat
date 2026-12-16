@@ -40,11 +40,13 @@ import {
   Send,
   CheckCircle2,
   Pin,
-  Search
+  Search,
+  Volume2
 } from 'lucide-react';
 import { useBackHandler } from '../../lib/backNavigation';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { getStoredCallSpeakerBoost, setStoredCallSpeakerBoost } from '../../lib/callAudioBoost';
 
 interface SettingsViewProps {
   onNavigateToProfile: () => void;
@@ -121,6 +123,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const readReceiptsOn = userProfile?.readReceiptsEnabled !== false;
   const reactionsOn = userProfile?.messageReactionsEnabled !== false;
   const autoDownloadOn = userProfile?.autoDownloadMedia !== false;
+  const speakerBoostOn = getStoredCallSpeakerBoost(userProfile?.callSpeakerBoost);
   const fontSizeLabel =
     userProfile?.chatFontSize === 'small'
       ? 'Small'
@@ -708,6 +711,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span
                 className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                   autoDownloadOn ? 'translate-x-6' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Call Speaker Boost (2x Loud Audio for Chat & Team Calls) */}
+          <div className="px-5 py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                <Volume2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                    {t('callSpeakerBoost')}
+                  </h4>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      speakerBoostOn
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-slate-100 dark:bg-[#201c38] text-slate-500'
+                    }`}
+                  >
+                    {speakerBoostOn ? '2x ON' : '1x'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t('callSpeakerBoostDesc')}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !speakerBoostOn;
+                setStoredCallSpeakerBoost(next);
+                updateUserProfileData({ callSpeakerBoost: next });
+              }}
+              aria-label="Toggle Call Speaker Boost 2x"
+              className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                speakerBoostOn ? 'bg-emerald-500' : 'bg-slate-200 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                  speakerBoostOn ? 'translate-x-6' : 'translate-x-0'
                 }`}
               />
             </button>

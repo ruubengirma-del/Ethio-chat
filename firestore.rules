@@ -26,7 +26,7 @@ service cloud.firestore {
           'twoStepEnabled', 'twoStepPin', 'appLockEnabled', 'appLockPin',
           'chatWallpaper', 'chatFontSize', 'fontStyle',
           'fingerprintLockEnabled', 'fingerprintCredentialId',
-          'messageReactionsEnabled', 'autoDownloadMedia', 'lastBackupAt',
+          'messageReactionsEnabled', 'autoDownloadMedia', 'callSpeakerBoost', 'lastBackupAt',
           'reportsCount', 'warningActive', 'warningReasons', 'warningTriggeredAt', 'warningClearedReason',
           'accountSuspended', 'suspendedAt', 'monthlySharesCount', 'monthlySharesMonth',
           'passwordVersion', 'isPremium', 'goldVerified', 'subscriptionStatus', 'premiumStatus',
@@ -39,6 +39,7 @@ service cloud.firestore {
         data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
         data.email is string && data.email.size() <= 200 &&
+        (!('callSpeakerBoost' in data) || data.callSpeakerBoost is bool) &&
         (!('verifiedSearchPriority' in data) || data.verifiedSearchPriority is bool) &&
         (!('verifiedFeaturedProfile' in data) || data.verifiedFeaturedProfile is bool) &&
         (!('verifiedProfileTheme' in data) || data.verifiedProfileTheme in [

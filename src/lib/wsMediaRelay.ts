@@ -69,6 +69,9 @@ export class WsMediaRelay {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private audioCtx: AudioContext | null = null;
+  private outputGainNode: GainNode | null = null;
+  private outputCompressorNode: DynamicsCompressorNode | null = null;
+  private outputGainMultiplier = 1;
   private captureSource: MediaStreamAudioSourceNode | null = null;
   private captureProcessor: ScriptProcessorNode | null = null;
   private captureMuteGain: GainNode | null = null;
@@ -104,6 +107,8 @@ export class WsMediaRelay {
     if (!Ctx) return null;
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
       this.audioCtx = new Ctx();
+      this.outputGainNode = null;
+      this.outputCompressorNode = null;
     }
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {
@@ -111,6 +116,32 @@ export class WsMediaRelay {
       });
     }
     return this.audioCtx;
+  }
+
+  private getOutputDestination(ctx: AudioContext): AudioNode {
+    if (!this.outputGainNode || !this.outputCompressorNode) {
+      const gain = ctx.createGain();
+      gain.gain.value = this.outputGainMultiplier;
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -12;
+      compressor.knee.value = 14;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.16;
+      gain.connect(compressor);
+      compressor.connect(ctx.destination);
+      this.outputGainNode = gain;
+      this.outputCompressorNode = compressor;
+    }
+    return this.outputGainNode;
+  }
+
+  public setOutputGain(multiplier: number): void {
+    const clamped = Math.max(0.5, Math.min(3, multiplier));
+    this.outputGainMultiplier = clamped;
+    if (this.audioCtx && this.outputGainNode) {
+      this.outputGainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.02);
+    }
   }
 
   public unlockAudio(): void {
@@ -232,7 +263,7 @@ export class WsMediaRelay {
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(ctx.destination);
+    source.connect(this.getOutputDestination(ctx));
 
     const now = ctx.currentTime;
     let scheduledAt = this.peerPlaybackNextTime.get(fromUserId) ?? now + 0.05;

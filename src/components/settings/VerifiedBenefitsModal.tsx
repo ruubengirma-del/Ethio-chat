@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   AlertCircle,
   CalendarClock,
+  Download,
 } from 'lucide-react';
 
 interface VerifiedBenefitsModalProps {
@@ -135,7 +136,7 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {isVerifiedActive
-                  ? 'Active Verified privileges — configure all 3 benefits below'
+                  ? 'Active Verified privileges — configure all 4 benefits below'
                   : t('verifiedBenefitsDesc')}
               </p>
             </div>
@@ -449,6 +450,47 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* 4. Story Download */}
+          <div
+            className={`rounded-2xl p-4 border transition-all ${
+              isVerifiedActive
+                ? 'border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]'
+                : 'border-slate-200/70 dark:border-purple-950/40 bg-slate-100/60 dark:bg-[#1a172e]/70 opacity-80'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  {isVerifiedActive ? (
+                    <Download className="w-5 h-5" />
+                  ) : (
+                    <Lock className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                      4. {t('storyDownloadBenefitTitle')}
+                    </h4>
+                    {isVerifiedActive ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-extrabold">
+                        Unlocked
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                        <Lock className="w-2.5 h-2.5" />
+                        Verified Only
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {t('storyDownloadBenefitDesc')}
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
 

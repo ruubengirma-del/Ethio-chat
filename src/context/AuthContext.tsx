@@ -171,6 +171,7 @@ interface AuthContextType {
     chatFontSize?: 'small' | 'medium' | 'large';
     messageReactionsEnabled?: boolean;
     autoDownloadMedia?: boolean;
+    callSpeakerBoost?: boolean;
     lastBackupAt?: string;
   }) => Promise<{ emailVerificationLinkSent?: boolean } | void>;
   toggleHideOnlineStatus: () => Promise<void>;
@@ -2291,6 +2292,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     chatFontSize?: 'small' | 'medium' | 'large';
     messageReactionsEnabled?: boolean;
     autoDownloadMedia?: boolean;
+    callSpeakerBoost?: boolean;
     lastBackupAt?: string;
   }) => {
     if (!currentUser || !userProfile) throw new Error('Not logged in');
@@ -2397,6 +2399,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (updates.autoDownloadMedia !== undefined) {
       firestoreUpdates.autoDownloadMedia = updates.autoDownloadMedia;
+    }
+
+    if (updates.callSpeakerBoost !== undefined) {
+      firestoreUpdates.callSpeakerBoost = updates.callSpeakerBoost;
     }
 
     if (updates.lastBackupAt !== undefined) {

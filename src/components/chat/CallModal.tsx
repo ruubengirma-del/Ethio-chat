@@ -18,10 +18,12 @@ import {
   RefreshCw,
   ShieldAlert,
   Volume2,
+  Volume1,
   X,
   Minimize2,
   Maximize2,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   acquireMediaWithFallback,
@@ -36,6 +38,12 @@ import {
   unlockCallAudio,
 } from '../../lib/callSounds';
 import { WsMediaRelay } from '../../lib/wsMediaRelay';
+import {
+  createStreamSpeakerBoostHandle,
+  getStoredCallSpeakerBoost,
+  setStoredCallSpeakerBoost,
+  SPEAKER_BOOST_GAIN,
+} from '../../lib/callAudioBoost';
 
 interface CallModalProps {
   call: CallSession | null;
@@ -69,8 +77,12 @@ function getSignalKey(sig?: SignalingPayload | null): string {
 }
 
 export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClose }) => {
+  const { userProfile, updateUserProfileData } = useAuth();
   const [liveCall, setLiveCall] = useState<CallSession | null>(call);
   const [micMuted, setMicMuted] = useState(false);
+  const [speakerBoost, setSpeakerBoost] = useState<boolean>(() =>
+    getStoredCallSpeakerBoost(userProfile?.callSpeakerBoost)
+  );
   const [cameraOff, setCameraOff] = useState(call?.callType !== 'video');
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -92,6 +104,9 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const localStreamRef = useRef<MediaStream | null>(null);
   const relayRef = useRef<WsMediaRelay | null>(null);
   const remoteTracksRef = useRef<Map<string, MediaStreamTrack>>(new Map());
+  const speakerBoostHandleRef = useRef(createStreamSpeakerBoostHandle());
+  const speakerBoostRef = useRef(speakerBoost);
+  const remoteAudioStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -109,6 +124,29 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const isVideo = (liveCall?.callType || call?.callType) === 'video';
   const callId = call?.callId || '';
   const peerUserId = isCaller ? (liveCall?.calleeId || call?.calleeId || '') : (liveCall?.callerId || call?.callerId || '');
+
+  useEffect(() => {
+    speakerBoostRef.current = speakerBoost;
+    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1);
+    speakerBoostHandleRef.current.update(
+      remoteAudioStreamRef.current,
+      remoteAudioRef.current,
+      speakerBoost
+    );
+  }, [speakerBoost]);
+
+  useEffect(() => {
+    if (typeof userProfile?.callSpeakerBoost === 'boolean') {
+      setSpeakerBoost(userProfile.callSpeakerBoost);
+      setStoredCallSpeakerBoost(userProfile.callSpeakerBoost);
+    }
+  }, [userProfile?.callSpeakerBoost]);
+
+  useEffect(() => {
+    return () => {
+      speakerBoostHandleRef.current.dispose();
+    };
+  }, []);
 
   useEffect(() => {
     setIsMinimized(false);
@@ -137,9 +175,15 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     if (remoteAudioRef.current) {
       if (audioTracks.length > 0) {
         const audioStream = new MediaStream(audioTracks);
+        remoteAudioStreamRef.current = audioStream;
         remoteAudioRef.current.srcObject = audioStream;
-        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.muted = speakerBoostRef.current;
         remoteAudioRef.current.volume = 1;
+        speakerBoostHandleRef.current.update(
+          audioStream,
+          remoteAudioRef.current,
+          speakerBoostRef.current
+        );
         remoteAudioRef.current
           .play()
           .then(() => setAudioBlocked(false))
@@ -149,6 +193,8 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
             }
           });
       } else {
+        remoteAudioStreamRef.current = null;
+        speakerBoostHandleRef.current.update(null, remoteAudioRef.current, false);
         remoteAudioRef.current.srcObject = null;
       }
     }
@@ -187,11 +233,17 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
 
   const unlockAudioPlayback = useCallback(() => {
     unlockCallAudio();
+    speakerBoostHandleRef.current.unlock();
     relayRef.current?.unlockAudio();
     setAudioBlocked(false);
     if (remoteAudioRef.current && remoteAudioRef.current.srcObject) {
-      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.muted = speakerBoostRef.current;
       remoteAudioRef.current.volume = 1;
+      speakerBoostHandleRef.current.update(
+        remoteAudioStreamRef.current,
+        remoteAudioRef.current,
+        speakerBoostRef.current
+      );
       remoteAudioRef.current
         .play()
         .then(() => setAudioBlocked(false))
@@ -201,6 +253,15 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
       remoteVideoRef.current.play().catch(() => {});
     }
   }, []);
+
+  const handleToggleSpeakerBoost = useCallback(() => {
+    const next = !speakerBoostRef.current;
+    speakerBoostHandleRef.current.unlock();
+    relayRef.current?.unlockAudio();
+    setSpeakerBoost(next);
+    setStoredCallSpeakerBoost(next);
+    updateUserProfileData({ callSpeakerBoost: next });
+  }, [updateUserProfileData]);
 
   // Keep local PiP video element attached reliably even if mounted after stream acquisition or minimize toggle
   useEffect(() => {
@@ -371,6 +432,8 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     localStreamRef.current = null;
     setLocalStreamState(null);
     remoteTracksRef.current.clear();
+    remoteAudioStreamRef.current = null;
+    speakerBoostHandleRef.current.dispose();
     setHasRemoteVideo(false);
     setAudioBlocked(false);
     setIceConnected(false);
@@ -528,6 +591,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
       onPeerVideoFrame: (_fromId, frame) => setRemoteRelayFrame(frame),
       onAutoplayBlocked: () => setAudioBlocked(true),
     });
+    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1);
     relayRef.current = relay;
 
     return () => {
@@ -985,6 +1049,19 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
               </button>
               <button
                 type="button"
+                onClick={handleToggleSpeakerBoost}
+                className={`px-2 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-0.5 transition-colors ${
+                  speakerBoost
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+                title={speakerBoost ? 'Speaker 2x ON' : 'Speaker 2x OFF'}
+              >
+                {speakerBoost ? <Volume2 className="w-3 h-3" /> : <Volume1 className="w-3 h-3" />}
+                <span>2x</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsMinimized(false)}
                 className="p-1.5 rounded-full bg-[#7560DF]/30 hover:bg-[#7560DF]/50 text-[#B09EFC]"
                 title="Expand Call"
@@ -1038,16 +1115,31 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
                   <Phone className="w-4 h-4" />
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className={`p-2 rounded-full transition-colors ${
-                    micMuted ? 'bg-rose-500/30 text-rose-300' : 'bg-white/10 hover:bg-white/20 text-white'
-                  }`}
-                  title={micMuted ? 'Unmute' : 'Mute'}
-                >
-                  {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className={`p-2 rounded-full transition-colors ${
+                      micMuted ? 'bg-rose-500/30 text-rose-300' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                    title={micMuted ? 'Unmute' : 'Mute'}
+                  >
+                    {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleSpeakerBoost}
+                    className={`px-2.5 py-1.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 transition-colors ${
+                      speakerBoost
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                    title={speakerBoost ? 'Speaker 2x ON' : 'Speaker 2x OFF'}
+                  >
+                    {speakerBoost ? <Volume2 className="w-3.5 h-3.5" /> : <Volume1 className="w-3.5 h-3.5" />}
+                    <span>2x</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1273,6 +1365,20 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
               title={micMuted ? 'Unmute' : 'Mute'}
             >
               {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleSpeakerBoost}
+              className={`px-4 py-3.5 rounded-full font-extrabold text-xs flex items-center gap-1.5 transition-all shadow-md ${
+                speakerBoost
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 ring-2 ring-emerald-300/60'
+                  : 'bg-white/15 hover:bg-white/25 text-white'
+              }`}
+              title={speakerBoost ? 'Speaker 2x Boost ON' : 'Turn On Speaker 2x Boost'}
+            >
+              {speakerBoost ? <Volume2 className="w-5 h-5" /> : <Volume1 className="w-5 h-5" />}
+              <span>{speakerBoost ? '2x' : 'Speaker'}</span>
             </button>
 
             {isVideo && (

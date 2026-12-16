@@ -32,6 +32,7 @@
         "fingerprintCredentialId": { "type": "string", "maxLength": 500, "description": "WebAuthn credential ID for fingerprint lock" },
         "messageReactionsEnabled": { "type": "boolean", "description": "Allow emoji reactions in chat" },
         "autoDownloadMedia": { "type": "boolean", "description": "Automatically download photos and videos" },
+        "callSpeakerBoost": { "type": "boolean", "description": "Double (2x) speaker audio boost during Chat & Team voice/video calls" },
         "lastBackupAt": { "type": "string", "description": "ISO timestamp of last chat backup" },
         "reportsCount": { "type": "number", "description": "Total unique reports received against this account" },
         "warningActive": { "type": "boolean", "description": "Whether owner-only Warning badge is active (250+ reports)" },

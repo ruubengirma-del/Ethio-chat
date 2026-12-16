@@ -14,10 +14,10 @@ import {
   query,
   increment,
 } from 'firebase/firestore';
-import { createAppNotification, isUserOnlineNow, recordViewStat } from '../../lib/socialHelpers';
+import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { useBackHandler } from '../../lib/backNavigation';
-import { X, Send, Eye, ChevronLeft, ChevronRight, Trash2, Edit3 } from 'lucide-react';
+import { X, Send, Eye, ChevronLeft, ChevronRight, Trash2, Edit3, Download, Lock } from 'lucide-react';
 
 interface StoryViewerModalProps {
   stories: Story[];
@@ -46,11 +46,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   onViewProfile,
   onEditStory,
 }) => {
-  const { currentUser, userProfile, allUsers, nowTickMs } = useAuth();
+  const { currentUser, userProfile, allUsers, nowTickMs, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
   const [index, setIndex] = useState(initialIndex);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
+  const [downloadingStory, setDownloadingStory] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [viewsList, setViewsList] = useState<StoryView[]>([]);
   const [showViewersDrawer, setShowViewersDrawer] = useState(false);
@@ -58,6 +59,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const story = stories[index];
   const isOwner = Boolean(currentUser && story && currentUser.uid === story.authorId);
+  const isViewerVerified = Boolean(currentUser && isUserGoldVerified(currentUser.uid));
+  const hasDownloadableMedia = Boolean(
+    story?.mediaUrl && (story.mediaType === 'image' || story.mediaType === 'video')
+  );
   const storyAuthor = story ? allUsers.find((u) => u.userId === story.authorId) : undefined;
   const storyAuthorOnline = isUserOnlineNow(storyAuthor, nowTickMs);
   const hideStoryAuthorOnline = Boolean(storyAuthor?.hideOnlineStatus);
@@ -285,6 +290,29 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     onEditStory?.(story);
   };
 
+  const handleDownloadStory = async () => {
+    if (!story || !hasDownloadableMedia || downloadingStory) return;
+    if (!isViewerVerified) {
+      showToast(t('storyDownloadVerifiedOnly'));
+      return;
+    }
+    setDownloadingStory(true);
+    try {
+      const ext = story.mediaType === 'video' ? 'mp4' : 'jpg';
+      const mime = story.mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
+      await saveMediaToDevice(
+        story.mediaUrl!,
+        `ethio-chat-story-${story.authorUsername}-${story.storyId}.${ext}`,
+        mime
+      );
+      showToast(t('storyDownloadedMsg'));
+    } catch {
+      showToast('Download failed');
+    } finally {
+      setDownloadingStory(false);
+    }
+  };
+
   const viewerTotalCount = viewsList.length;
 
   return (
@@ -379,6 +407,29 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 </>
               )}
 
+              {hasDownloadableMedia && (
+                <button
+                  type="button"
+                  onClick={handleDownloadStory}
+                  disabled={downloadingStory}
+                  className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                    isViewerVerified
+                      ? 'bg-[#7560DF]/80 hover:bg-[#7560DF] text-white'
+                      : 'bg-white/10 hover:bg-white/15 text-amber-300/90'
+                  }`}
+                  title={isViewerVerified ? t('storyDownloadBtn') : t('storyDownloadVerifiedOnly')}
+                >
+                  {isViewerVerified ? (
+                    <Download className="w-3.5 h-3.5" />
+                  ) : (
+                    <>
+                      <Lock className="w-3 h-3" />
+                      <Download className="w-3.5 h-3.5 opacity-70" />
+                    </>
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onClose}
@@ -410,9 +461,27 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           )}
 
           {story.mediaType === 'image' && story.mediaUrl ? (
-            <img src={story.mediaUrl} alt="Story" className="w-full h-full object-contain" />
+            <img
+              src={story.mediaUrl}
+              alt="Story"
+              draggable={isViewerVerified || isOwner}
+              onContextMenu={(e) => {
+                if (!isViewerVerified && !isOwner) e.preventDefault();
+              }}
+              className={`w-full h-full object-contain ${!isViewerVerified && !isOwner ? 'select-none' : ''}`}
+            />
           ) : story.mediaType === 'video' && story.mediaUrl ? (
-            <video src={story.mediaUrl} controls autoPlay className="w-full h-full object-contain" />
+            <video
+              src={story.mediaUrl}
+              controls
+              autoPlay
+              controlsList={!isViewerVerified && !isOwner ? 'nodownload' : undefined}
+              disablePictureInPicture={!isViewerVerified && !isOwner}
+              onContextMenu={(e) => {
+                if (!isViewerVerified && !isOwner) e.preventDefault();
+              }}
+              className={`w-full h-full object-contain ${!isViewerVerified && !isOwner ? 'select-none' : ''}`}
+            />
           ) : (
             <div
               className={`w-full h-full bg-gradient-to-br ${

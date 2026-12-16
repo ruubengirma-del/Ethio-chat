@@ -47,6 +47,7 @@ export interface UserProfile {
   fingerprintCredentialId?: string;
   messageReactionsEnabled?: boolean;
   autoDownloadMedia?: boolean;
+  callSpeakerBoost?: boolean;
   lastBackupAt?: string;
   // Moderation, Warning, Suspension & Monthly Share Auto-Lift
   reportsCount?: number;
