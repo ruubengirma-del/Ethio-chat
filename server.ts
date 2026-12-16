@@ -2713,6 +2713,35 @@ app.get('/api/blocks/incoming', async (req, res) => {
 
   try {
     const uid = verified.uid;
+
+    // Enforce active Verified subscription before returning who blocked the caller
+    const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}`;
+    const subResp = await fetch(subUrl, {
+      headers: { Authorization: `Bearer ${verified.idToken}` },
+    });
+    if (!subResp.ok) {
+      res.status(403).json({
+        error: 'An active Verified subscription is required to view who blocked you.',
+        code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+      });
+      return;
+    }
+    const subJson = (await subResp.json()) as { fields?: Record<string, any> };
+    const subFields = subJson.fields || {};
+    const subStatus = readRestString(subFields, 'status').toLowerCase();
+    const expiresAtIso =
+      readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
+    const expiresAtMs =
+      readRestNumber(subFields, 'expiresAtMs') ||
+      (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
+    if (subStatus !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
+      res.status(403).json({
+        error: 'Your Verified subscription has expired. Renew to view who blocked you.',
+        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+      });
+      return;
+    }
+
     const byBlockerId = new Map<
       string,
       {

@@ -725,7 +725,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [currentUser, userProfile?.email, userProfile?.userId]);
 
-  // Listen to blocked users
+  const isCurrentUserVerified = React.useMemo(
+    () => Boolean(currentUser && isSubscriptionActive(subscriptionsMap[currentUser.uid], nowTickMs)),
+    [currentUser, subscriptionsMap, nowTickMs]
+  );
+
+  // Listen to blocked users (and incoming blockedBy strictly for active Verified subscribers)
   useEffect(() => {
     if (!currentUser) {
       setBlockedUsers([]);
@@ -751,33 +756,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (err) => console.warn('Blocked users listener error:', err)
     );
 
-    const unsubBlockedBy = onSnapshot(
-      collection(db, 'users', currentUser.uid, 'blockedBy'),
-      (snapshot) => {
-        const list: BlockedByRecord[] = [];
-        snapshot.forEach((d) => {
-          const item = d.data() as BlockedByRecord;
-          if (item && (item.blockerId || d.id)) {
-            list.push({
-              ...item,
-              blockerId: item.blockerId || d.id,
-            });
-          }
-        });
-        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-        setDirectBlockedByUsers(list);
-      },
-      () => {}
-    );
+    let unsubBlockedBy = () => {};
+    if (isCurrentUserVerified) {
+      unsubBlockedBy = onSnapshot(
+        collection(db, 'users', currentUser.uid, 'blockedBy'),
+        (snapshot) => {
+          const list: BlockedByRecord[] = [];
+          snapshot.forEach((d) => {
+            const item = d.data() as BlockedByRecord;
+            if (item && (item.blockerId || d.id)) {
+              list.push({
+                ...item,
+                blockerId: item.blockerId || d.id,
+              });
+            }
+          });
+          list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          setDirectBlockedByUsers(list);
+        },
+        () => {}
+      );
+    } else {
+      setDirectBlockedByUsers([]);
+      setScannedBlockedByUsers([]);
+    }
 
     return () => {
       unsub();
       unsubBlockedBy();
     };
-  }, [currentUser]);
+  }, [currentUser, isCurrentUserVerified]);
 
   const refreshBlockedBy = React.useCallback(async () => {
-    if (!currentUser) {
+    if (!currentUser || !isCurrentUserVerified) {
       setScannedBlockedByUsers([]);
       return;
     }
@@ -791,7 +802,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const resp = await fetch('/api/blocks/incoming', {
         headers: { Authorization: `Bearer ${idToken}` },
       });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        if (resp.status === 403) {
+          setScannedBlockedByUsers([]);
+        }
+        return;
+      }
       const data = (await resp.json()) as { blockedBy?: BlockedByRecord[] };
       if (Array.isArray(data.blockedBy)) {
         setScannedBlockedByUsers(data.blockedBy);
@@ -801,14 +817,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setBlockedByLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, isCurrentUserVerified]);
 
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser || !isCurrentUserVerified) {
+      setScannedBlockedByUsers([]);
+      return;
+    }
     void refreshBlockedBy();
-  }, [currentUser, refreshBlockedBy]);
+  }, [currentUser, isCurrentUserVerified, refreshBlockedBy]);
 
   const blockedByUsers = React.useMemo(() => {
+    if (!isCurrentUserVerified) return [];
     const merged = new Map<string, BlockedByRecord>();
     scannedBlockedByUsers.forEach((entry) => {
       if (entry?.blockerId) merged.set(entry.blockerId, entry);
@@ -830,7 +850,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [directBlockedByUsers, scannedBlockedByUsers, allUsers]);
+  }, [isCurrentUserVerified, directBlockedByUsers, scannedBlockedByUsers, allUsers]);
 
   // Listen to notifications for current user in real time (supports both recipientId and toUserId)
   useEffect(() => {

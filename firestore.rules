@@ -588,7 +588,11 @@ service cloud.firestore {
       }
 
       match /blocked/{blockedUserId} {
-        allow get: if isSignedIn() && (request.auth.uid == userId || blockedUserId == request.auth.uid || isOwnerOrAdmin());
+        allow get: if isSignedIn() && (
+          request.auth.uid == userId ||
+          (blockedUserId == request.auth.uid && hasActiveSubscription(blockedUserId)) ||
+          isOwnerOrAdmin()
+        );
         allow list: if isSignedIn() && (request.auth.uid == userId || isOwnerOrAdmin());
         allow create, update: if isValidId(blockedUserId) &&
           (isSignedIn() && (request.auth.uid == userId || isOwnerOrAdmin())) &&
@@ -601,7 +605,11 @@ service cloud.firestore {
       }
 
       match /blockedBy/{blockerUserId} {
-        allow get, list: if isSignedIn() && (request.auth.uid == userId || request.auth.uid == blockerUserId || isOwnerOrAdmin());
+        allow get, list: if isSignedIn() && (
+          (request.auth.uid == userId && hasActiveSubscription(userId)) ||
+          request.auth.uid == blockerUserId ||
+          isOwnerOrAdmin()
+        );
         allow create, update: if isValidId(blockerUserId) &&
           isSignedIn() && (request.auth.uid == blockerUserId || isOwnerOrAdmin()) &&
           incoming().keys().hasAll(['blockerId', 'blockedUserId', 'username', 'displayName']) &&

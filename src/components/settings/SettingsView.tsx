@@ -432,14 +432,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px] font-extrabold">
                     {blockedUsers.length}
                   </span>
-                  {blockedByUsers.length > 0 && (
+                  {userProfile && isUserGoldVerified(userProfile.userId) && blockedByUsers.length > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-extrabold">
                       {blockedByUsers.length} blocked you
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {t('blockedUsersDesc')}
+                  {userProfile && isUserGoldVerified(userProfile.userId)
+                    ? t('blockedUsersDesc')
+                    : t('blockedUsersRegularDesc')}
                 </p>
               </div>
             </div>

@@ -17,24 +17,35 @@ export const BlockedUsersModal: React.FC<BlockedUsersModalProps> = ({
   onViewProfile,
 }) => {
   const {
+    currentUser,
     blockedUsers,
     blockedByUsers,
     blockedByLoading,
     refreshBlockedBy,
     unblockUser,
+    isUserGoldVerified,
   } = useAuth();
   const { t } = useLanguage();
+  const isVerifiedActive = currentUser ? isUserGoldVerified(currentUser.uid) : false;
   const [activeTab, setActiveTab] = useState<'by_you' | 'blocked_you'>('by_you');
 
   useBackHandler(isOpen, onClose);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isVerifiedActive && activeTab === 'blocked_you') {
+      setActiveTab('by_you');
+    }
+  }, [isVerifiedActive, activeTab]);
+
+  useEffect(() => {
+    if (isOpen && isVerifiedActive) {
       void refreshBlockedBy();
     }
-  }, [isOpen, refreshBlockedBy]);
+  }, [isOpen, isVerifiedActive, refreshBlockedBy]);
 
   if (!isOpen) return null;
+
+  const effectiveTab = isVerifiedActive ? activeTab : 'by_you';
 
   const formatBlockedDate = (iso?: string) => {
     if (!iso) return '';
@@ -57,23 +68,27 @@ export const BlockedUsersModal: React.FC<BlockedUsersModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="font-extrabold text-base text-slate-900 dark:text-white truncate">
-                {t('blockedUsers')}
+                {t('blockedUsers')} {!isVerifiedActive ? `(${blockedUsers.length})` : ''}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {blockedUsers.length} blocked · {blockedByUsers.length} blocked you
+                {isVerifiedActive
+                  ? `${blockedUsers.length} blocked · ${blockedByUsers.length} blocked you`
+                  : `${blockedUsers.length} user(s) currently blocked`}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => void refreshBlockedBy()}
-              disabled={blockedByLoading}
-              className="p-2 rounded-full text-slate-400 hover:text-[#7560DF] dark:hover:text-white transition-colors"
-              title="Refresh block lists"
-            >
-              <RefreshCw className={`w-4 h-4 ${blockedByLoading ? 'animate-spin text-[#7560DF]' : ''}`} />
-            </button>
+            {isVerifiedActive && (
+              <button
+                type="button"
+                onClick={() => void refreshBlockedBy()}
+                disabled={blockedByLoading}
+                className="p-2 rounded-full text-slate-400 hover:text-[#7560DF] dark:hover:text-white transition-colors"
+                title="Refresh block lists"
+              >
+                <RefreshCw className={`w-4 h-4 ${blockedByLoading ? 'animate-spin text-[#7560DF]' : ''}`} />
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -84,53 +99,55 @@ export const BlockedUsersModal: React.FC<BlockedUsersModalProps> = ({
           </div>
         </div>
 
-        {/* Two Tabs: Blocked by You | Blocked You */}
-        <div className="px-5 pt-3 pb-2 border-b border-slate-100 dark:border-purple-950/30 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('by_you')}
-            className={`flex-1 py-2 px-3 rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'by_you'
-                ? 'bg-[#7560DF] text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <span>{t('blockedByYouTab')}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                activeTab === 'by_you'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-rose-500/15 text-rose-500'
+        {/* Two Tabs shown ONLY for active Verified users */}
+        {isVerifiedActive && (
+          <div className="px-5 pt-3 pb-2 border-b border-slate-100 dark:border-purple-950/30 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('by_you')}
+              className={`flex-1 py-2 px-3 rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
+                effectiveTab === 'by_you'
+                  ? 'bg-[#7560DF] text-white shadow-sm'
+                  : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
               }`}
             >
-              {blockedUsers.length}
-            </span>
-          </button>
+              <span>{t('blockedByYouTab')}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  effectiveTab === 'by_you'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-rose-500/15 text-rose-500'
+                }`}
+              >
+                {blockedUsers.length}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('blocked_you')}
-            className={`flex-1 py-2 px-3 rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
-              activeTab === 'blocked_you'
-                ? 'bg-amber-500 text-white shadow-sm'
-                : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <span>{t('blockedYouTab')}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                activeTab === 'blocked_you'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+            <button
+              type="button"
+              onClick={() => setActiveTab('blocked_you')}
+              className={`flex-1 py-2 px-3 rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
+                effectiveTab === 'blocked_you'
+                  ? 'bg-amber-500 text-white shadow-sm'
+                  : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
               }`}
             >
-              {blockedByUsers.length}
-            </span>
-          </button>
-        </div>
+              <span>{t('blockedYouTab')}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  effectiveTab === 'blocked_you'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {blockedByUsers.length}
+              </span>
+            </button>
+          </div>
+        )}
 
         <div className="p-5 space-y-3 overflow-y-auto flex-1">
-          {activeTab === 'by_you' ? (
+          {effectiveTab === 'by_you' ? (
             blockedUsers.length === 0 ? (
               <div className="py-10 text-center text-slate-400 space-y-2">
                 <ShieldCheck className="w-10 h-10 mx-auto text-emerald-500 opacity-70" />
