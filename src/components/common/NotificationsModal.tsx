@@ -6,6 +6,8 @@ import { isUserOnlineNow, toNotificationMillis } from '../../lib/socialHelpers';
 import { isPushEnvironmentSupported, registerAndSyncPushToken } from '../../lib/pushNotifications';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
+import { StyledUserName } from './StyledUserName';
+import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import {
   X,
   Bell,
@@ -251,7 +253,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                   <div className="flex-1 min-w-0">
                     <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-snug">
                       <span className="font-bold inline-flex items-center gap-1 align-middle">
-                        <span>{actorDisplayName}</span>
+                        <StyledUserName userId={resolvedActorId} name={actorDisplayName} />
                         {resolvedActorId && <GoldVerifiedBadge userId={resolvedActorId} size="xs" />}
                       </span>{' '}
                       <span className="text-slate-500 dark:text-slate-400">(@{actorUsername})</span>{' '}
@@ -275,7 +277,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                             : 'text-slate-600 dark:text-slate-300 italic'
                         }`}
                       >
-                        {n.type === 'mention' ? n.text : `"${n.text}"`}
+                        {n.type === 'mention' ? formatRichPreviewText(n.text) : `"${formatRichPreviewText(n.text)}"`}
                       </p>
                     )}
                     <p className="text-[10px] text-slate-400 mt-1">{formatTime(n.createdAt)}</p>

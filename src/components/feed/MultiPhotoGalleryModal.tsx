@@ -30,6 +30,9 @@ import {
 } from 'lucide-react';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText } from '../common/PremiumRichText';
+import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import { useBackHandler } from '../../lib/backNavigation';
 
 interface MultiPhotoGalleryModalProps {
@@ -59,8 +62,9 @@ const PhotoItemCard: React.FC<PhotoItemCardProps> = ({
   onCloseParent,
   onZoomPhoto,
 }) => {
-  const { currentUser, userProfile, allUsers } = useAuth();
+  const { currentUser, userProfile, allUsers, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(currentUser && isUserGoldVerified(currentUser.uid));
 
   const [hasLiked, setHasLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(photo.likesCount || 0);
@@ -185,7 +189,7 @@ const PhotoItemCard: React.FC<PhotoItemCardProps> = ({
         type: 'comment',
         postId: post.postId,
         commentId,
-        text: `commented on photo #${index + 1}: "${newComment.trim().slice(0, 60)}"`,
+        text: `commented on photo #${index + 1}: "${formatRichPreviewText(newComment.trim()).slice(0, 60)}"`,
       });
       await dispatchMentionNotifications({
         text: newComment.trim(),
@@ -218,7 +222,8 @@ const PhotoItemCard: React.FC<PhotoItemCardProps> = ({
       await saveMediaToDevice(
         photo.mediaUrl,
         `ethio_chat_${post.postId}_photo_${index + 1}.jpg`,
-        'image/jpeg'
+        'image/jpeg',
+        { fastMode: isViewerVerified }
       );
       setDownloadDone(true);
       setTimeout(() => setDownloadDone(false), 1800);
@@ -354,7 +359,11 @@ const PhotoItemCard: React.FC<PhotoItemCardProps> = ({
                           }}
                           className="inline-flex items-center gap-1 text-xs font-extrabold text-slate-900 dark:text-white hover:text-[#7560DF] truncate"
                         >
-                          <span className="truncate">{c.authorDisplayName}</span>
+                          <StyledUserName
+                            userId={c.authorId}
+                            name={c.authorDisplayName}
+                            className="truncate"
+                          />
                           <GoldVerifiedBadge userId={c.authorId} size="xs" />
                         </button>
                         {isCmtOwner && (
@@ -369,7 +378,7 @@ const PhotoItemCard: React.FC<PhotoItemCardProps> = ({
                         )}
                       </div>
                       <p className="text-xs text-slate-700 dark:text-slate-200 break-words">
-                        {c.text}
+                        <PremiumRichText text={c.text} stickerSize="sm" />
                       </p>
                     </div>
                   </div>
@@ -409,8 +418,9 @@ export const MultiPhotoGalleryModal: React.FC<MultiPhotoGalleryModalProps> = ({
   onViewProfile,
 }) => {
   useBackHandler(isOpen, onClose);
-  const { userProfile } = useAuth();
+  const { userProfile, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(userProfile && isUserGoldVerified(userProfile.userId));
   const [photos, setPhotos] = useState<PostPhoto[]>([]);
   const [loading, setLoading] = useState(true);
   const [zoomedItem, setZoomedItem] = useState<{ photo: PostPhoto; index: number } | null>(null);
@@ -489,7 +499,7 @@ export const MultiPhotoGalleryModal: React.FC<MultiPhotoGalleryModalProps> = ({
             />
             <div className="min-w-0">
               <h3 className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                {post.authorDisplayName}
+                <StyledUserName userId={post.authorId} name={post.authorDisplayName} />
               </h3>
               <p className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] flex items-center gap-1">
                 <Images className="w-3.5 h-3.5" />
@@ -512,7 +522,7 @@ export const MultiPhotoGalleryModal: React.FC<MultiPhotoGalleryModalProps> = ({
         {/* Post Caption if present */}
         {post.content && (
           <div className="px-5 py-3 bg-white dark:bg-[#16132b] border-b border-slate-100 dark:border-purple-950/30 text-xs sm:text-sm text-slate-800 dark:text-slate-100">
-            {post.content}
+            <PremiumRichText text={post.content} textColor={post.textColor} />
           </div>
         )}
 
@@ -551,7 +561,8 @@ export const MultiPhotoGalleryModal: React.FC<MultiPhotoGalleryModalProps> = ({
             saveMediaToDevice(
               zoomedItem.photo.mediaUrl,
               `ethio_chat_${post.postId}_photo_${zoomedItem.index + 1}.jpg`,
-              'image/jpeg'
+              'image/jpeg',
+              { fastMode: isViewerVerified }
             )
           }
           onClose={() => setZoomedItem(null)}

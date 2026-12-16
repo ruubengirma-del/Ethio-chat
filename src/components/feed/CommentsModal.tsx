@@ -23,10 +23,14 @@ import {
   isUserOnlineNow,
   REACTION_EMOJIS_8,
 } from '../../lib/socialHelpers';
+import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { dispatchPushNotification } from '../../lib/pushNotifications';
 import { useBackHandler } from '../../lib/backNavigation';
 import { AudioRecorder } from '../chat/AudioRecorder';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText, PremiumStickerCard } from '../common/PremiumRichText';
+import { MessageVoiceTextAction, PremiumComposerTools } from '../common/VoiceTextTools';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { 
   X, 
@@ -292,6 +296,8 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
         );
       });
 
+      const previewSnippet = formatRichPreviewText(opts.text || '');
+
       // Notify post author
       await createAppNotification({
         recipientId: post.authorId,
@@ -299,10 +305,10 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
         type: 'comment',
         postId: post.postId,
         commentId,
-        text: opts.text || (opts.mediaType === 'audio' ? 'Voice comment' : 'Photo comment'),
+        text: previewSnippet || (opts.mediaType === 'audio' ? 'Voice comment' : 'Photo comment'),
       });
       if (post.authorId !== userProfile.userId) {
-        const pushSnippet = opts.text || (opts.mediaType === 'audio' ? 'Voice comment' : 'Photo comment');
+        const pushSnippet = previewSnippet || (opts.mediaType === 'audio' ? 'Voice comment' : 'Photo comment');
         void dispatchPushNotification({
           type: 'comment',
           toUserId: post.authorId,
@@ -322,7 +328,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
           type: 'comment',
           postId: post.postId,
           commentId,
-          text: `replied to your comment: ${opts.text}`,
+          text: `replied to your comment: ${previewSnippet}`,
         });
         if (replyingTo.authorId !== userProfile.userId) {
           void dispatchPushNotification({
@@ -330,7 +336,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
             toUserId: replyingTo.authorId,
             fromUsername: userProfile.username,
             title: `${userProfile.displayName} replied`,
-            text: opts.text || 'Replied to your comment',
+            text: previewSnippet || 'Replied to your comment',
             postId: post.postId,
             commentId,
           });
@@ -446,17 +452,13 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
     audio.play().catch(() => setPlayingId(null));
   };
 
-  const renderCommentText = (text: string) => {
-    return text.split(/(\s+)/).map((word, idx) =>
-      word.startsWith('@') && word.length > 1 ? (
-        <span key={idx} className="text-[#7560DF] dark:text-[#A798F8] font-bold">
-          {word}
-        </span>
-      ) : (
-        word
-      )
-    );
-  };
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to encode audio.'));
+      reader.readAsDataURL(blob);
+    });
 
   const formatTime = (isoString: string) => {
     try {
@@ -526,7 +528,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               className="flex items-center gap-2 flex-wrap text-left hover:opacity-80"
             >
               <span className="font-bold text-xs text-slate-900 dark:text-white hover:underline inline-flex items-center gap-1">
-                <span>{comment.authorDisplayName}</span>
+                <StyledUserName userId={comment.authorId} name={comment.authorDisplayName} />
                 <GoldVerifiedBadge userId={comment.authorId} size="xs" />
               </span>
               <span className="text-[11px] text-[#7560DF] dark:text-[#A798F8] font-medium">
@@ -542,11 +544,24 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               </div>
             )}
 
-            {comment.text && (
-              <p className="text-slate-800 dark:text-slate-200 text-xs sm:text-sm leading-relaxed break-words">
-                {renderCommentText(comment.text)}
-              </p>
-            )}
+            {comment.text && (() => {
+              const pureSticker = isPureStickerMessage(comment.text);
+              if (pureSticker) {
+                return (
+                  <div className="pt-1">
+                    <PremiumStickerCard sticker={pureSticker} size="sm" />
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-1">
+                  <p className="text-slate-800 dark:text-slate-200 text-xs sm:text-sm leading-relaxed break-words">
+                    <PremiumRichText text={comment.text} stickerSize="sm" />
+                  </p>
+                  <MessageVoiceTextAction mode="tts" text={comment.text} />
+                </div>
+              );
+            })()}
 
             {comment.mediaType === 'image' && comment.mediaUrl && (
               <img
@@ -557,20 +572,23 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
             )}
 
             {comment.mediaType === 'audio' && comment.mediaUrl && (
-              <div className="flex items-center gap-2.5 pt-0.5 min-w-[170px]">
-                <button
-                  onClick={() => toggleAudio(comment.commentId, comment.mediaUrl)}
-                  className="p-2 rounded-full bg-[#7560DF] text-white"
-                >
-                  {playingId === comment.commentId ? (
-                    <Pause className="w-3.5 h-3.5" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 ml-0.5" />
-                  )}
-                </button>
-                <div className="text-xs text-slate-500 dark:text-slate-300 font-mono">
-                  Voice comment ({comment.audioDuration || 3}s)
+              <div className="space-y-1 pt-0.5 min-w-[170px]">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    onClick={() => toggleAudio(comment.commentId, comment.mediaUrl)}
+                    className="p-2 rounded-full bg-[#7560DF] text-white"
+                  >
+                    {playingId === comment.commentId ? (
+                      <Pause className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 ml-0.5" />
+                    )}
+                  </button>
+                  <div className="text-xs text-slate-500 dark:text-slate-300 font-mono">
+                    Voice comment ({comment.audioDuration || 3}s)
+                  </div>
                 </div>
+                <MessageVoiceTextAction mode="stt" audioUrl={comment.mediaUrl} />
               </div>
             )}
           </div>
@@ -696,8 +714,14 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
 
         {/* Post Context Snip */}
         <div className="px-5 py-3 bg-slate-50 dark:bg-purple-950/20 border-b border-slate-100 dark:border-purple-950/40 text-xs text-slate-600 dark:text-slate-300">
-          <span className="font-bold text-slate-800 dark:text-slate-200">{post.authorDisplayName}:</span>{' '}
-          {post.content.slice(0, 100)}{post.content.length > 100 ? '...' : ''}
+          <StyledUserName
+            userId={post.authorId}
+            name={post.authorDisplayName}
+            className="font-bold text-slate-800 dark:text-slate-200"
+          />
+          {': '}
+          {formatRichPreviewText(post.content).slice(0, 100)}
+          {post.content.length > 100 ? '...' : ''}
         </div>
 
         {/* Comments List */}
@@ -747,7 +771,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
                     <OnlineDot online={uOnline} hidden={hideUOnline} size="xs" />
                   </div>
                   <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                    <span>{u.displayName}</span>
+                    <StyledUserName userId={u.userId} name={u.displayName} />
                     <GoldVerifiedBadge userId={u.userId} size="xs" />
                   </span>
                   <span className="text-slate-400">@{u.username}</span>
@@ -763,7 +787,7 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
           <div className="px-4 py-2 border-t border-slate-100 dark:border-purple-950/40 bg-[#7560DF]/10 flex items-center justify-between text-xs">
             <span className="text-[#7560DF] dark:text-[#B09EFC] font-semibold flex items-center gap-1.5 truncate">
               <Edit3 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t('editingComment')}: "{editingComment.text}"</span>
+              <span className="truncate">{t('editingComment')}: "{formatRichPreviewText(editingComment.text)}"</span>
             </span>
             <button
               type="button"
@@ -807,6 +831,30 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+        )}
+
+        {/* Verified Premium Composer Tools (Stickers, Inline Emojis, Voice <-> Text) */}
+        {!post.commentsDisabled && !editingComment && !isRecordingAudio && (
+          <div className="px-3.5 pt-2.5 pb-1 border-t border-slate-100 dark:border-purple-950/40 bg-slate-50/70 dark:bg-[#141028]">
+            <PremiumComposerTools
+              text={newComment}
+              onChangeText={handleTextChange}
+              inputRef={inputRef}
+              compact
+              onSendSticker={async (token) => {
+                await submitCommentPayload({ text: token, mediaType: 'none' });
+              }}
+              onSendGeneratedVoice={async (blob, dur) => {
+                const dataUrl = await blobToDataUrl(blob);
+                await submitCommentPayload({
+                  text: newComment.trim() || 'Voice comment',
+                  mediaUrl: dataUrl,
+                  mediaType: 'audio',
+                  audioDuration: dur,
+                });
+              }}
+            />
           </div>
         )}
 

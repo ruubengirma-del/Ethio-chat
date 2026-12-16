@@ -18,6 +18,8 @@ import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import {
   MessageSquare,
   Search,
@@ -426,7 +428,11 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                     <OnlineDot online={online} hidden={hideOnline} size="md" />
                   </div>
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 max-w-[74px] flex items-center justify-center gap-0.5">
-                    <span className="truncate">{user.displayName.split(' ')[0]}</span>
+                    <StyledUserName
+                      userId={user.userId}
+                      name={user.displayName.split(' ')[0]}
+                      className="truncate"
+                    />
                     <GoldVerifiedBadge userId={user.userId} size="xs" />
                   </span>
                   {!hideOnline ? (
@@ -510,7 +516,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                           @{team.teamUsername}
                         </span>
                       )}
-                      <p className="truncate">{team.lastMessage || team.description || 'Team channel'}</p>
+                      <p className="truncate">{formatRichPreviewText(team.lastMessage || '') || team.description || 'Team channel'}</p>
                     </div>
                   </div>
                 </div>
@@ -655,7 +661,11 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-0.5 gap-2">
                       <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors flex items-center gap-1.5 min-w-0">
-                        <span className="truncate">{recipient.displayName}</span>
+                        <StyledUserName
+                          userId={recipient.userId}
+                          name={recipient.displayName}
+                          className="truncate"
+                        />
                         <GoldVerifiedBadge userId={recipient.userId} size="xs" />
                         <OnlineStatusPill online={online} hidden={hideOnline} compact />
                       </h4>
@@ -679,7 +689,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
                         <span className="text-[#7560DF] font-medium">You:</span>
                       )}
                       <p className={`truncate ${unreadCount > 0 ? 'font-bold text-slate-800 dark:text-slate-100' : ''}`}>
-                        {chat.lastMessage || 'Started a conversation'}
+                        {formatRichPreviewText(chat.lastMessage || '') || 'Started a conversation'}
                       </p>
                     </div>
                   </div>

@@ -75,6 +75,9 @@ export interface UserProfile {
   verifiedSearchPriority?: boolean;
   verifiedFeaturedProfile?: boolean;
   verifiedProfileTheme?: VerifiedProfileThemeId;
+  verifiedNameColor?: string;
+  profileVideoUrl?: string;
+  profileVideoDuration?: number;
   createdAt: string;
   updatedAt?: string;
 }
@@ -86,6 +89,7 @@ export interface Post {
   authorDisplayName: string;
   authorPhotoURL?: string;
   content: string;
+  textColor?: string;
   mediaUrl?: string;
   mediaType: MediaType;
   previewPhotos?: string[];

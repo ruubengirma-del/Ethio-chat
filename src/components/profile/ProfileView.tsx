@@ -5,7 +5,7 @@ import { db } from '../../lib/firebase';
 import { collection, query, where, onSnapshot, doc, getDocs, getDoc, getDocsFromServer, getDocFromServer } from 'firebase/firestore';
 import { UserProfile, Post, ChatParticipant, FollowRecord } from '../../types';
 import { isAudienceVisibleToUser, recordViewStat, isUserOnlineNow, formatLastSeen } from '../../lib/socialHelpers';
-import { compressImage } from '../../lib/mediaCompression';
+import { compressImage, deletePersistedVideoMedia, processProfileVideoFile } from '../../lib/mediaCompression';
 import { readPendingEmailChangeFlow } from '../../lib/otpFlowPersistence';
 import { PostCard } from '../feed/PostCard';
 import { CommentsModal } from '../feed/CommentsModal';
@@ -15,6 +15,7 @@ import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
 import { useBackHandler } from '../../lib/backNavigation';
 import { resolveActiveVerifiedProfileTheme } from '../../lib/verifiedBenefits';
 import { 
@@ -37,7 +38,10 @@ import {
   Lock,
   UserCheck,
   AlertTriangle,
-  Mail
+  Mail,
+  Video,
+  Trash2,
+  AlertCircle
 } from 'lucide-react';
 
 interface ProfileViewProps {
@@ -68,6 +72,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     blockUser,
     unblockUser,
     isUserGoldVerified,
+    updateVerifiedBenefits,
+    promptSessionRefresh,
   } = useAuth();
   const { t } = useLanguage();
 
@@ -82,6 +88,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [copyToast, setCopyToast] = useState(false);
   const [isUpdatingCover, setIsUpdatingCover] = useState(false);
   const [isUpdatingAvatar, setIsUpdatingAvatar] = useState(false);
+  const [isUpdatingProfileVideo, setIsUpdatingProfileVideo] = useState(false);
+  const [profileVideoProgress, setProfileVideoProgress] = useState(0);
+  const [profileVideoError, setProfileVideoError] = useState<string | null>(null);
 
   // Followers / Following Modal state
   const [followModalType, setFollowModalType] = useState<'followers' | 'following' | null>(null);
@@ -90,6 +99,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const coverInputRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const profileVideoInputRef = useRef<HTMLInputElement>(null);
   const restoredPendingUidRef = useRef<string | null>(null);
   const [listenerVersion, setListenerVersion] = useState(0);
 
@@ -265,6 +275,59 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
+  const handleQuickProfileVideoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isMe || !profile) return;
+    if (!isUserGoldVerified(profile.userId)) return;
+
+    setIsUpdatingProfileVideo(true);
+    setProfileVideoProgress(0);
+    setProfileVideoError(null);
+    let uploadedUrl = '';
+    try {
+      const prevUrl = profile.profileVideoUrl || '';
+      const uploaded = await processProfileVideoFile(
+        file,
+        (p) => setProfileVideoProgress(p),
+        { fastMode: true }
+      );
+      uploadedUrl = uploaded.url;
+      await updateVerifiedBenefits({
+        profileVideoUrl: uploaded.url,
+        profileVideoDuration: uploaded.duration,
+      });
+      if (prevUrl && prevUrl !== uploaded.url) {
+        void deletePersistedVideoMedia(prevUrl);
+      }
+    } catch (err: any) {
+      if (uploadedUrl) {
+        void deletePersistedVideoMedia(uploadedUrl);
+      }
+      setProfileVideoError(err?.message || 'Failed to upload 30s profile video.');
+    } finally {
+      setIsUpdatingProfileVideo(false);
+    }
+  };
+
+  const handleRemoveQuickProfileVideo = async () => {
+    if (!isMe || !profile?.profileVideoUrl) return;
+    setIsUpdatingProfileVideo(true);
+    setProfileVideoError(null);
+    const oldUrl = profile.profileVideoUrl;
+    try {
+      await updateVerifiedBenefits({
+        profileVideoUrl: '',
+        profileVideoDuration: 0,
+      });
+      void deletePersistedVideoMedia(oldUrl);
+    } catch (err: any) {
+      setProfileVideoError(err?.message || 'Failed to remove profile video.');
+    } finally {
+      setIsUpdatingProfileVideo(false);
+    }
+  };
+
   const handleCopyProfileLink = async () => {
     if (!profile) return;
     const shareUrl = `${window.location.origin}/?profile=${encodeURIComponent(profile.userId)}`;
@@ -347,6 +410,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         className="hidden"
         onChange={handleQuickAvatarChange}
       />
+      <input
+        type="file"
+        ref={profileVideoInputRef}
+        accept="video/*"
+        className="hidden"
+        onChange={handleQuickProfileVideoChange}
+      />
 
       {/* Profile Header Cover */}
       <div className={`relative h-48 sm:h-56 bg-gradient-to-r ${activeProfileTheme.coverGradient} overflow-hidden`}>
@@ -413,40 +483,86 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         className={`relative px-5 pt-0 -mt-12 ${activeProfileTheme.cardSurfaceClass} rounded-t-3xl ${activeProfileTheme.cardBorderClass} shadow-sm space-y-4`}
       >
         <div className="flex items-end justify-between pt-2 gap-2 flex-wrap">
-          <div className="relative">
-            <img
-              src={profile.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${profile.username}`}
-              alt={profile.displayName}
-              className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ${activeProfileTheme.avatarRingClass} shadow-xl bg-white`}
-            />
-            {isMe ? (
-              <>
+          <div className="flex flex-col items-start gap-2">
+            <div className="relative">
+              <img
+                src={profile.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${profile.username}`}
+                alt={profile.displayName}
+                className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ${activeProfileTheme.avatarRingClass} shadow-xl bg-white`}
+              />
+              {isMe ? (
+                <>
+                  <OnlineDot
+                    online={isProfileOnline}
+                    hidden={isOnlineHidden}
+                    size="lg"
+                    positionClassName="top-1.5 right-1.5"
+                  />
+                  <button
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={isUpdatingAvatar}
+                    className="absolute bottom-1 right-1 p-2 rounded-full bg-[#7560DF] hover:bg-[#624ec7] text-white shadow-lg border-2 border-white dark:border-[#16132b] transition-transform active:scale-95"
+                    title={t('changePhoto')}
+                  >
+                    {isUpdatingAvatar ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </>
+              ) : (
                 <OnlineDot
                   online={isProfileOnline}
                   hidden={isOnlineHidden}
                   size="lg"
-                  positionClassName="top-1.5 right-1.5"
+                  positionClassName="bottom-2 right-2"
                 />
-                <button
-                  onClick={() => avatarInputRef.current?.click()}
-                  disabled={isUpdatingAvatar}
-                  className="absolute bottom-1 right-1 p-2 rounded-full bg-[#7560DF] hover:bg-[#624ec7] text-white shadow-lg border-2 border-white dark:border-[#16132b] transition-transform active:scale-95"
-                  title={t('changePhoto')}
-                >
-                  {isUpdatingAvatar ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Camera className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </>
-            ) : (
-              <OnlineDot
-                online={isProfileOnline}
-                hidden={isOnlineHidden}
-                size="lg"
-                positionClassName="bottom-2 right-2"
-              />
+              )}
+            </div>
+
+            {isMe && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isProfileVerifiedActive ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isUpdatingProfileVideo}
+                      onClick={() => profileVideoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7560DF]/12 dark:bg-[#7560DF]/25 hover:bg-[#7560DF]/20 text-[#7560DF] dark:text-[#B09EFC] border border-[#7560DF]/30 text-[11px] font-bold transition-all disabled:opacity-60"
+                      title={t('profileVideoDesc')}
+                    >
+                      {isUpdatingProfileVideo ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{profileVideoProgress}%</span>
+                        </>
+                      ) : (
+                        <>
+                          <Video className="w-3 h-3" />
+                          <span>{profile.profileVideoUrl ? t('profileVideoBadge') : t('uploadProfileVideoBtn')}</span>
+                        </>
+                      )}
+                    </button>
+                    {profile.profileVideoUrl && (
+                      <button
+                        type="button"
+                        disabled={isUpdatingProfileVideo}
+                        onClick={handleRemoveQuickProfileVideo}
+                        className="p-1 rounded-full bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 transition-colors"
+                        title={t('removeProfileVideoBtn')}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-300 text-[10px] font-bold">
+                    <Lock className="w-3 h-3" />
+                    <span>30s Video · Verified</span>
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
@@ -554,11 +670,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
+        {profileVideoError && (
+          <div className="p-2.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{profileVideoError}</span>
+            </div>
+            {profileVideoError.toLowerCase().includes('session') && (
+              <button
+                type="button"
+                onClick={promptSessionRefresh}
+                className="px-3 py-1 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-[11px] font-bold"
+              >
+                Sign In
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Name, Handle & Bio */}
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-              <span>{profile.displayName}</span>
+              <StyledUserName
+                userId={profile.userId}
+                name={profile.displayName}
+                nameColorId={profile.verifiedNameColor}
+              />
               <GoldVerifiedBadge userId={profile.userId} size="md" />
             </h2>
             {isProfileVerifiedActive && activeProfileTheme.isPremiumExclusive && (
@@ -675,11 +813,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
+        {/* Verified-Only 30-Second Profile Intro Video */}
+        {isProfileVerifiedActive && profile.profileVideoUrl && (
+          <div className="rounded-2xl overflow-hidden border border-[#7560DF]/25 bg-slate-950 shadow-sm">
+            <div className="px-3.5 py-2 bg-gradient-to-r from-[#7560DF]/20 via-purple-900/30 to-amber-500/20 flex items-center justify-between text-xs font-bold text-white">
+              <span className="flex items-center gap-1.5">
+                <Video className="w-3.5 h-3.5 text-amber-400" />
+                <span>{t('profileVideoBadge')}</span>
+              </span>
+              {profile.profileVideoDuration ? (
+                <span className="text-[11px] text-amber-300">{profile.profileVideoDuration}s</span>
+              ) : null}
+            </div>
+            <video
+              src={profile.profileVideoUrl}
+              controls
+              playsInline
+              preload="metadata"
+              className="w-full max-h-72 object-contain bg-black"
+            />
+          </div>
+        )}
+
         {/* Posts Tab Title */}
         <div className="pt-2">
           <h3 className="font-bold text-sm uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#7560DF]" />
-            <span>{t('posts')} · {profile.displayName}</span>
+            <span>
+              {t('posts')} ·{' '}
+              <StyledUserName
+                userId={profile.userId}
+                name={profile.displayName}
+                nameColorId={profile.verifiedNameColor}
+              />
+            </span>
           </h3>
         </div>
 
@@ -759,7 +926,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <p className="font-bold text-sm text-slate-900 dark:text-white truncate flex items-center gap-1">
-                            <span className="truncate">{u.displayName}</span>
+                            <StyledUserName
+                              userId={u.userId}
+                              name={u.displayName}
+                              nameColorId={u.verifiedNameColor}
+                              className="truncate"
+                            />
                             <GoldVerifiedBadge userId={u.userId} size="xs" />
                           </p>
                           <OnlineStatusPill online={uOnline} hidden={hideUOnline} compact />

@@ -1185,9 +1185,23 @@ export function getCurrentMonthKey(): string {
 export async function saveMediaToDevice(
   url: string,
   filename: string,
-  mimeType?: string
+  mimeType?: string,
+  options?: { fastMode?: boolean }
 ): Promise<'shared' | 'downloaded'> {
+  const fastMode = Boolean(options?.fastMode);
   try {
+    // Verified Ultra-Fast Media Download: stream directly with parallel server batches & zero share-sheet delay
+    if (fastMode && url.startsWith('/api/media/stream/')) {
+      const separator = url.includes('?') ? '&' : '?';
+      const dlLink = document.createElement('a');
+      dlLink.href = `${url}${separator}download=1&fast=1`;
+      dlLink.download = filename;
+      document.body.appendChild(dlLink);
+      dlLink.click();
+      document.body.removeChild(dlLink);
+      return 'downloaded';
+    }
+
     // For large server-streamed videos, stream directly via native download if larger than 45 MB or non-shareable
     if (url.startsWith('/api/media/stream/')) {
       try {
@@ -1208,7 +1222,21 @@ export async function saveMediaToDevice(
       }
     }
 
-    const response = await fetch(url);
+    if (fastMode && url.startsWith('data:')) {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return 'downloaded';
+    }
+
+    const fetchUrl =
+      fastMode && url.startsWith('/api/media/stream/')
+        ? `${url}${url.includes('?') ? '&' : '?'}fast=1`
+        : url;
+    const response = await fetch(fetchUrl);
     const blob = await response.blob();
     const resolvedType = mimeType || blob.type || 'application/octet-stream';
     const file = new File([blob], filename, { type: resolvedType });
@@ -1218,6 +1246,7 @@ export async function saveMediaToDevice(
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
     if (
+      !fastMode &&
       isTouchDevice &&
       typeof navigator.share === 'function' &&
       typeof navigator.canShare === 'function' &&

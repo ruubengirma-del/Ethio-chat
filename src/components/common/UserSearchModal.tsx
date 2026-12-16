@@ -23,6 +23,8 @@ import {
 import { Post, UserProfile, ChatParticipant, SocialGroup } from '../../types';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
+import { StyledUserName } from './StyledUserName';
+import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import { isSearchPriorityActiveForUser } from '../../lib/verifiedBenefits';
 import {
   Search,
@@ -431,7 +433,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <p className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                                {post.authorDisplayName}
+                                <StyledUserName userId={post.authorId} name={post.authorDisplayName} />
                               </p>
                               <OnlineStatusPill online={authorOnline} hidden={hideAuthorOnline} compact />
                             </div>
@@ -455,7 +457,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
 
                       {post.content && (
                         <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                          {post.content}
+                          {formatRichPreviewText(post.content)}
                         </p>
                       )}
 
@@ -524,7 +526,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                                {user.displayName}
+                                <StyledUserName userId={user.userId} name={user.displayName} />
                               </h4>
                               <GoldVerifiedBadge userId={user.userId} size="xs" />
                               <OnlineStatusPill online={online} hidden={hideOnline} compact />

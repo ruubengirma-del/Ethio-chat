@@ -82,6 +82,8 @@ const MainAppContent: React.FC = () => {
     loading,
     isAddingAccount,
     closeAddAccount,
+    pendingReauth,
+    clearPendingReauth,
     signOut,
     followingIds,
     blockedIds,
@@ -1163,14 +1165,26 @@ const MainAppContent: React.FC = () => {
         )}
       </div>
 
-      {/* Auth Screen Modal (login OR adding an account) */}
+      {/* Auth Screen Modal (login, adding an account, or refreshing Firebase session) */}
       <ModalErrorBoundary
-        isOpen={(!loading && !currentUser) || isAddingAccount}
-        onClose={isAddingAccount ? closeAddAccount : undefined}
+        isOpen={(!loading && !currentUser) || isAddingAccount || Boolean(pendingReauth)}
+        onClose={
+          pendingReauth
+            ? clearPendingReauth
+            : isAddingAccount
+            ? closeAddAccount
+            : undefined
+        }
       >
         <AuthModal
-          isOpen={(!loading && !currentUser) || isAddingAccount}
-          onClose={isAddingAccount ? closeAddAccount : undefined}
+          isOpen={(!loading && !currentUser) || isAddingAccount || Boolean(pendingReauth)}
+          onClose={
+            pendingReauth
+              ? clearPendingReauth
+              : isAddingAccount
+              ? closeAddAccount
+              : undefined
+          }
         />
       </ModalErrorBoundary>
 

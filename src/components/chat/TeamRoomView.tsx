@@ -38,6 +38,10 @@ import { primeMediaStream } from '../../lib/mediaPermissions';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText, PremiumStickerCard } from '../common/PremiumRichText';
+import { PremiumComposerTools, MessageVoiceTextAction } from '../common/VoiceTextTools';
+import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   ArrowLeft,
@@ -96,8 +100,9 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   onViewProfile,
   onOpenLiveStage,
 }) => {
-  const { userProfile, allUsers, nowTickMs } = useAuth();
+  const { userProfile, allUsers, nowTickMs, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(userProfile && isUserGoldVerified(userProfile.userId));
 
   const [liveTeam, setLiveTeam] = useState<Team>(team);
   const [members, setMembers] = useState<TeamMember[]>([]);
@@ -154,6 +159,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   const pdfPickerRef = useRef<HTMLInputElement>(null);
   const editLogoPickerRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -513,7 +519,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
             setMediaError(`"${file.name}" exceeds the 50 MB chat video limit.`);
             continue;
           }
-          const uploaded = await processChatVideoFile(file);
+          const uploaded = await processChatVideoFile(file, undefined, { fastMode: isViewerVerified });
           added.push({
             id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             type: 'video',
@@ -641,7 +647,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
 
       await batch.commit();
       await updateDoc(doc(db, 'teams', liveTeam.teamId), {
-        lastMessage: snippet.slice(0, 200),
+        lastMessage: formatRichPreviewText(snippet).slice(0, 200),
         lastMessageTime: now,
         lastSenderId: userProfile.userId,
         updatedAt: now,
@@ -671,6 +677,38 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
       protectedMode: Boolean(msg.preventDownload && !isMine),
       expiresAt: msg.expiresAt,
     });
+  };
+
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to encode audio.'));
+      reader.readAsDataURL(blob);
+    });
+
+  const handleSendTeamStickerToken = async (stickerToken: string) => {
+    if (!userProfile || !canSendMessages || !stickerToken.trim()) return;
+    const now = new Date().toISOString();
+    const messageId = `tmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const payload: TeamMessage = {
+      messageId,
+      teamId: liveTeam.teamId,
+      senderId: userProfile.userId,
+      senderUsername: userProfile.username,
+      senderDisplayName: userProfile.displayName,
+      ...(userProfile.photoURL ? { senderPhotoURL: userProfile.photoURL } : {}),
+      type: 'text',
+      text: stickerToken.trim(),
+      createdAt: now,
+    };
+    await setDoc(doc(db, 'teams', liveTeam.teamId, 'messages', messageId), payload);
+    await updateDoc(doc(db, 'teams', liveTeam.teamId), {
+      lastMessage: formatRichPreviewText(stickerToken).slice(0, 200),
+      lastMessageTime: now,
+      lastSenderId: userProfile.userId,
+      updatedAt: now,
+    }).catch(() => {});
   };
 
   // Send Voice Note in Team
@@ -738,7 +776,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     const filename =
       msg.fileName ||
       `team_${msg.type}_${msg.messageId}.${msg.type === 'pdf' ? 'pdf' : msg.type === 'image' ? 'jpg' : msg.type === 'audio' ? 'mp3' : 'mp4'}`;
-    await saveMediaToDevice(msg.mediaUrl, filename, msg.mimeType);
+    await saveMediaToDevice(msg.mediaUrl, filename, msg.mimeType, { fastMode: isViewerVerified });
     showToast(t('downloadImage'));
   };
 
@@ -1162,7 +1200,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                       <OnlineDot online={memberOnline} hidden={hideMemberOnline} size="xs" />
                     </div>
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {m.displayName}
+                      <StyledUserName userId={m.userId} name={m.displayName} />
                     </span>
                     <GoldVerifiedBadge userId={m.userId} size="xs" />
                     <OnlineStatusPill online={memberOnline} hidden={hideMemberOnline} compact />
@@ -1231,7 +1269,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                       {!u.hideOnlineStatus && (
                         <span className={`w-1.5 h-1.5 rounded-full ${uOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                       )}
-                      <span>{u.displayName}</span>
+                      <StyledUserName userId={u.userId} name={u.displayName} />
                     </button>
                   );
                 })}
@@ -1264,6 +1302,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
 
             const senderProfile = !isMine ? allUsers.find((u) => u.userId === msg.senderId) : undefined;
             const senderOnline = isUserOnlineNow(senderProfile, nowTickMs);
+            const pureSticker = msg.type === 'text' ? isPureStickerMessage(msg.text) : null;
 
             return (
               <div key={msg.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
@@ -1279,16 +1318,18 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                         className={`w-2 h-2 rounded-full ${senderOnline ? 'bg-emerald-500' : 'bg-slate-400'}`}
                       />
                     )}
-                    <span>{msg.senderDisplayName}</span>
+                    <StyledUserName userId={msg.senderId} name={msg.senderDisplayName} />
                     <GoldVerifiedBadge userId={msg.senderId} size="xs" />
                   </button>
                 )}
 
                 <div
-                  className={`max-w-[82%] sm:max-w-[72%] rounded-2xl px-3.5 py-2.5 text-sm shadow-xs ${
-                    isMine
-                      ? 'bg-[#7560DF] text-white rounded-br-sm'
-                      : 'bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
+                  className={`max-w-[82%] sm:max-w-[72%] rounded-2xl text-sm ${
+                    pureSticker
+                      ? 'px-1.5 py-1.5 bg-transparent shadow-none'
+                      : isMine
+                      ? 'px-3.5 py-2.5 shadow-xs bg-[#7560DF] text-white rounded-br-sm'
+                      : 'px-3.5 py-2.5 shadow-xs bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
                   }`}
                 >
                   {/* Reply Quote Preview */}
@@ -1299,13 +1340,32 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                       }`}
                     >
                       <p className="font-bold truncate">{msg.replyToSenderName || 'Reply'}</p>
-                      <p className="truncate opacity-85">{msg.replyToText}</p>
+                      <p className="truncate opacity-85">{formatRichPreviewText(msg.replyToText)}</p>
                     </div>
                   )}
 
                   {/* TEXT */}
                   {msg.type === 'text' && (
-                    <p className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>
+                    pureSticker ? (
+                      <div className="flex flex-col items-center">
+                        <PremiumStickerCard sticker={pureSticker} size="md" />
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <p className="leading-relaxed whitespace-pre-wrap break-words">
+                          <PremiumRichText
+                            text={msg.text}
+                            onAccentSurface={isMine}
+                            stickerSize="sm"
+                          />
+                        </p>
+                        <MessageVoiceTextAction
+                          mode="tts"
+                          text={msg.text}
+                          onDarkBubble={isMine}
+                        />
+                      </div>
+                    )
                   )}
 
                   {/* IMAGE */}
@@ -1507,6 +1567,11 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                           </button>
                         )}
                       </div>
+                      <MessageVoiceTextAction
+                        mode="stt"
+                        audioUrl={msg.mediaUrl}
+                        onDarkBubble={isMine}
+                      />
                     </div>
                   )}
 
@@ -1677,7 +1742,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                   {t('replyingTo')} {replyingTo.senderDisplayName}
                 </p>
                 <p className="text-slate-600 dark:text-slate-300 truncate">
-                  {replyingTo.type === 'text' ? replyingTo.text : replyingTo.fileName || replyingTo.type}
+                  {replyingTo.type === 'text' ? formatRichPreviewText(replyingTo.text) : replyingTo.fileName || replyingTo.type}
                 </p>
               </div>
               <button type="button" onClick={() => setReplyingTo(null)} className="p-1 text-slate-400">
@@ -1872,6 +1937,22 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
             onChange={(e) => handleSelectBatchFiles(e, 'pdf')}
           />
 
+          {!isRecordingAudio && (
+            <div className="px-2.5 sm:px-3 pt-2 border-b border-slate-100 dark:border-purple-950/30">
+              <PremiumComposerTools
+                text={inputText}
+                onChangeText={setInputText}
+                inputRef={textInputRef}
+                compact
+                onSendSticker={handleSendTeamStickerToken}
+                onSendGeneratedVoice={async (blob, durationSec) => {
+                  const dataUrl = await blobToDataUrl(blob);
+                  await handleSendTeamVoice(dataUrl, durationSec);
+                }}
+              />
+            </div>
+          )}
+
           <div className="p-2.5 sm:p-3">
             {isRecordingAudio ? (
               <AudioRecorder
@@ -1908,6 +1989,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                 </button>
 
                 <input
+                  ref={textInputRef}
                   type="text"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
@@ -2001,7 +2083,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                 await saveMediaToDevice(
                   lightboxMedia.mediaUrl,
                   lightboxMedia.fileName || `team_${lightboxMedia.messageId}.${ext}`,
-                  lightboxMedia.mimeType
+                  lightboxMedia.mimeType,
+                  { fastMode: isViewerVerified }
                 );
                 showToast(t('downloadImage'));
               }

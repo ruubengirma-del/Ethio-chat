@@ -406,6 +406,30 @@ function getAiClient() {
   });
 }
 
+let cachedAudioAiKey = '';
+let cachedAudioAiInstance: GoogleGenAI | null = null;
+
+function getAudioAiClient() {
+  const rawKey = readConfigValue('GEMINI_API_KEY') || readConfigValue('GOOGLE_API_KEY');
+  const apiKey = rawKey && rawKey !== 'MY_GEMINI_API_KEY' ? rawKey : '';
+  if (!apiKey) {
+    return null;
+  }
+  if (!cachedAudioAiInstance || cachedAudioAiKey !== apiKey) {
+    cachedAudioAiKey = apiKey;
+    cachedAudioAiInstance = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAiInstance;
+}
+
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -790,10 +814,18 @@ function triggerBackgroundDiskRestore(fileId: string, meta: PersistedMediaMeta) 
   const job = (async () => {
     try {
       await fs.promises.writeFile(partPath, Buffer.alloc(0));
-      for (let i = 0; i < meta.chunkCount; i++) {
-        const buf = await fetchPersistedMediaChunk(meta.mediaId, i);
-        if (!buf) throw new Error(`Missing chunk ${i}`);
-        await fs.promises.appendFile(partPath, buf);
+      const BATCH_SIZE = 8;
+      for (let i = 0; i < meta.chunkCount; i += BATCH_SIZE) {
+        const indices: number[] = [];
+        const end = Math.min(i + BATCH_SIZE, meta.chunkCount);
+        for (let idx = i; idx < end; idx++) indices.push(idx);
+        const batchBufs = await Promise.all(
+          indices.map((idx) => fetchPersistedMediaChunk(meta.mediaId, idx))
+        );
+        if (batchBufs.some((b) => !b)) {
+          throw new Error(`Missing chunk in batch ${i}`);
+        }
+        await fs.promises.appendFile(partPath, Buffer.concat(batchBufs as Buffer[]));
       }
       await fs.promises.rename(partPath, finalPath);
     } catch {
@@ -826,14 +858,19 @@ app.get('/api/media/stream/:fileId', async (req, res) => {
       if (req.query.download === '1') {
         res.setHeader('Content-Disposition', `attachment; filename="${fileId}"`);
       }
+      if (req.query.fast === '1') {
+        res.setHeader('X-Verified-Fast', '1');
+      }
 
       const range = req.headers.range;
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
         const start = parseInt(parts[0], 10);
+        const highWaterMark = req.query.fast === '1' ? 1024 * 1024 : 256 * 1024;
+        const maxWindow = req.query.fast === '1' ? 8 * 1024 * 1024 : 4 * 1024 * 1024;
         const end = parts[1]
           ? Math.min(parseInt(parts[1], 10), fileSize - 1)
-          : Math.min(start + 4 * 1024 * 1024 - 1, fileSize - 1);
+          : Math.min(start + maxWindow - 1, fileSize - 1);
 
         if (!Number.isFinite(start) || start < 0 || start >= fileSize || end < start) {
           res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
@@ -848,15 +885,16 @@ app.get('/api/media/stream/:fileId', async (req, res) => {
           'Content-Type': contentType,
           'Cache-Control': 'public, max-age=31536000',
         });
-        fs.createReadStream(filePath, { start, end }).pipe(res);
+        fs.createReadStream(filePath, { start, end, highWaterMark }).pipe(res);
       } else {
+        const highWaterMark = req.query.fast === '1' ? 1024 * 1024 : 256 * 1024;
         res.writeHead(200, {
           'Content-Length': fileSize,
           'Content-Type': contentType,
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'public, max-age=31536000',
         });
-        fs.createReadStream(filePath).pipe(res);
+        fs.createReadStream(filePath, { highWaterMark }).pipe(res);
       }
       return;
     }
@@ -880,15 +918,19 @@ app.get('/api/media/stream/:fileId', async (req, res) => {
   if (req.query.download === '1') {
     res.setHeader('Content-Disposition', `attachment; filename="${fileId}"`);
   }
+  if (req.query.fast === '1') {
+    res.setHeader('X-Verified-Fast', '1');
+  }
 
   const range = req.headers.range;
   if (range) {
     const parts = range.replace(/bytes=/, '').split('-');
     const start = parseInt(parts[0], 10);
+    const maxWindow = req.query.fast === '1' ? 8 * 1024 * 1024 : 4 * 1024 * 1024;
     const requestedEnd = parts[1]
       ? parseInt(parts[1], 10)
       : start + 2 * 1024 * 1024 - 1;
-    const end = Math.min(requestedEnd, start + 4 * 1024 * 1024 - 1, fileSize - 1);
+    const end = Math.min(requestedEnd, start + maxWindow - 1, fileSize - 1);
 
     if (!Number.isFinite(start) || start < 0 || start >= fileSize || end < start) {
       res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
@@ -927,18 +969,25 @@ app.get('/api/media/stream/:fileId', async (req, res) => {
     return;
   }
 
-  // Full download / non-range fallback: stream sequentially
+  // Full download / non-range fallback: parallel batch streaming (8 chunks concurrently for ultra-fast transfer)
   res.writeHead(200, {
     'Content-Length': fileSize,
     'Content-Type': contentType,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'public, max-age=31536000',
   });
-  for (let i = 0; i < meta.chunkCount; i++) {
+  const STREAM_BATCH_SIZE = req.query.fast === '1' ? 10 : 6;
+  for (let i = 0; i < meta.chunkCount; i += STREAM_BATCH_SIZE) {
     if (res.destroyed) break;
-    const chunkBuf = await fetchPersistedMediaChunk(meta.mediaId, i);
-    if (!chunkBuf) break;
-    if (!res.write(chunkBuf)) {
+    const batchIndices: number[] = [];
+    const end = Math.min(i + STREAM_BATCH_SIZE, meta.chunkCount);
+    for (let idx = i; idx < end; idx++) batchIndices.push(idx);
+    const batchBufs = await Promise.all(
+      batchIndices.map((idx) => fetchPersistedMediaChunk(meta.mediaId, idx))
+    );
+    if (batchBufs.some((b) => !b)) break;
+    const merged = Buffer.concat(batchBufs as Buffer[]);
+    if (!res.write(merged)) {
       await new Promise<void>((resolve) => res.once('drain', resolve));
     }
   }
@@ -2623,66 +2672,133 @@ const ALLOWED_VERIFIED_PROFILE_THEMES = new Set([
   'obsidian_luxe',
 ]);
 
-app.post('/api/verified-benefits/settings', async (req, res) => {
+const ALLOWED_VERIFIED_NAME_COLOR_IDS = new Set([
+  'default',
+  ...Array.from({ length: 80 }, (_, i) => `nc_${String(i + 1).padStart(2, '0')}`),
+]);
+
+async function requireActiveVerifiedCaller(
+  req: express.Request
+): Promise<
+  | { ok: true; uid: string; email: string; idToken: string }
+  | { ok: false; status: number; error: string; code?: string }
+> {
   const verified = await verifySubscriptionCaller(req);
   if (!verified.ok) {
-    res.status(verified.status).json({ error: verified.error });
+    return { ok: false, status: verified.status, error: verified.error };
+  }
+
+  const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(verified.uid)}`;
+  const subResp = await fetch(subUrl, {
+    headers: { Authorization: `Bearer ${verified.idToken}` },
+  });
+
+  if (!subResp.ok) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+      error: 'An active Verified subscription is required to use this feature.',
+    };
+  }
+
+  const subJson = (await subResp.json()) as { fields?: Record<string, any> };
+  const subFields = subJson.fields || {};
+  const status = readRestString(subFields, 'status').toLowerCase();
+  const expiresAtIso =
+    readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
+  const expiresAtMs =
+    readRestNumber(subFields, 'expiresAtMs') ||
+    (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
+
+  if (status !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+      error:
+        'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
+    };
+  }
+
+  return { ok: true, uid: verified.uid, email: verified.email, idToken: verified.idToken };
+}
+
+app.post('/api/verified-benefits/settings', async (req, res) => {
+  const authCheck = await requireActiveVerifiedCaller(req);
+  if (!authCheck.ok) {
+    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
     return;
   }
 
   try {
-    const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(verified.uid)}`;
-    const subResp = await fetch(subUrl, {
-      headers: { Authorization: `Bearer ${verified.idToken}` },
-    });
-
-    if (!subResp.ok) {
-      res.status(403).json({
-        error: 'An active Verified subscription is required to customize Verified Benefits.',
-        code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
-      });
-      return;
-    }
-
-    const subJson = (await subResp.json()) as { fields?: Record<string, any> };
-    const subFields = subJson.fields || {};
-    const status = readRestString(subFields, 'status').toLowerCase();
-    const expiresAtIso =
-      readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
-    const expiresAtMs =
-      readRestNumber(subFields, 'expiresAtMs') ||
-      (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
-
-    if (status !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
-      res.status(403).json({
-        error:
-          'Your Verified subscription has expired or is inactive. Renew your subscription to restore access to Verified Benefits.',
-        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
-      });
-      return;
-    }
-
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const searchPriority =
-      typeof body.verifiedSearchPriority === 'boolean' ? body.verifiedSearchPriority : true;
-    const featuredProfile =
-      typeof body.verifiedFeaturedProfile === 'boolean' ? body.verifiedFeaturedProfile : true;
-    const rawTheme = String(body.verifiedProfileTheme || 'royal_gold').trim();
-    if (!ALLOWED_VERIFIED_PROFILE_THEMES.has(rawTheme)) {
-      res.status(400).json({ error: 'Invalid Verified profile theme selection.' });
-      return;
+    const nowIso = new Date().toISOString();
+    const restFields: Record<string, any> = {
+      updatedAt: { stringValue: nowIso },
+    };
+    const responseData: Record<string, any> = {
+      ok: true,
+      updatedAt: nowIso,
+    };
+
+    if ('verifiedSearchPriority' in body) {
+      const searchPriority = Boolean(body.verifiedSearchPriority);
+      restFields.verifiedSearchPriority = { booleanValue: searchPriority };
+      responseData.verifiedSearchPriority = searchPriority;
     }
 
-    const nowIso = new Date().toISOString();
+    if ('verifiedFeaturedProfile' in body) {
+      const featuredProfile = Boolean(body.verifiedFeaturedProfile);
+      restFields.verifiedFeaturedProfile = { booleanValue: featuredProfile };
+      responseData.verifiedFeaturedProfile = featuredProfile;
+    }
+
+    if ('verifiedProfileTheme' in body) {
+      const rawTheme = String(body.verifiedProfileTheme || 'royal_gold').trim();
+      if (!ALLOWED_VERIFIED_PROFILE_THEMES.has(rawTheme)) {
+        res.status(400).json({ error: 'Invalid Verified profile theme selection.' });
+        return;
+      }
+      restFields.verifiedProfileTheme = { stringValue: rawTheme };
+      responseData.verifiedProfileTheme = rawTheme;
+    }
+
+    if ('verifiedNameColor' in body) {
+      const rawNameColor = String(body.verifiedNameColor || 'default').trim();
+      if (!ALLOWED_VERIFIED_NAME_COLOR_IDS.has(rawNameColor)) {
+        res.status(400).json({ error: 'Invalid Verified display name color selection.' });
+        return;
+      }
+      restFields.verifiedNameColor = { stringValue: rawNameColor };
+      responseData.verifiedNameColor = rawNameColor;
+    }
+
+    if ('profileVideoUrl' in body) {
+      const videoUrl = String(body.profileVideoUrl || '').trim();
+      if (videoUrl.length > 500) {
+        res.status(400).json({ error: 'Profile video URL is too long.' });
+        return;
+      }
+      restFields.profileVideoUrl = { stringValue: videoUrl };
+      responseData.profileVideoUrl = videoUrl;
+    }
+
+    if ('profileVideoDuration' in body) {
+      const dur = Number(body.profileVideoDuration || 0);
+      if (!Number.isFinite(dur) || dur < 0 || dur > 30) {
+        res.status(400).json({ error: 'Profile video duration must be between 0 and 30 seconds.' });
+        return;
+      }
+      const roundedDur = Math.round(dur);
+      restFields.profileVideoDuration = { integerValue: String(roundedDur) };
+      responseData.profileVideoDuration = roundedDur;
+    }
+
     const patched = await patchFirestoreRestDoc(
-      `users/${encodeURIComponent(verified.uid)}`,
-      {
-        verifiedSearchPriority: { booleanValue: searchPriority },
-        verifiedFeaturedProfile: { booleanValue: featuredProfile },
-        verifiedProfileTheme: { stringValue: rawTheme },
-        updatedAt: { stringValue: nowIso },
-      },
-      verified.idToken
+      `users/${encodeURIComponent(authCheck.uid)}`,
+      restFields,
+      authCheck.idToken
     );
 
     if (!patched) {
@@ -2690,16 +2806,156 @@ app.post('/api/verified-benefits/settings', async (req, res) => {
       return;
     }
 
-    res.json({
-      ok: true,
-      verifiedSearchPriority: searchPriority,
-      verifiedFeaturedProfile: featuredProfile,
-      verifiedProfileTheme: rawTheme,
-      updatedAt: nowIso,
-    });
+    res.json(responseData);
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to update Verified Benefits settings.',
+    });
+  }
+});
+
+// Verified-only Speech-to-Text (Voice -> Text) powered by Gemini Audio v1beta
+app.post('/api/ai/transcribe', async (req, res) => {
+  const authCheck = await requireActiveVerifiedCaller(req);
+  if (!authCheck.ok) {
+    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
+    return;
+  }
+
+  const audioAi = getAudioAiClient();
+  if (!audioAi) {
+    res.status(503).json({ error: 'Voice transcription AI key is not configured.' });
+    return;
+  }
+
+  try {
+    const rawBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    const mimeType =
+      typeof req.body?.mimeType === 'string' && req.body.mimeType.startsWith('audio/')
+        ? req.body.mimeType.split(';')[0]
+        : 'audio/webm';
+
+    const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',').pop() || '' : rawBase64;
+    if (!cleanBase64 || cleanBase64.length < 32) {
+      res.status(400).json({ error: 'Valid audio payload is required.' });
+      return;
+    }
+
+    let interaction: any = null;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        interaction = await (audioAi as any).interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            { type: 'audio', data: cleanBase64, mime_type: mimeType },
+            {
+              type: 'text',
+              text: 'Transcribe this audio accurately in its original language (such as Afaan Oromo, Amharic, English, Arabic, or any spoken language). Return only the spoken words without extra commentary.',
+            },
+          ],
+          store: false,
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2 && isRetryableOverload(err)) {
+          await sleep(450 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!interaction && lastErr) {
+      throw lastErr;
+    }
+
+    const fallbackText = Array.isArray(interaction?.outputs)
+      ? interaction.outputs
+          .filter((part: any) => part?.type === 'text' && typeof part?.text === 'string')
+          .map((part: any) => part.text)
+          .join(' ')
+      : '';
+    const text = String(interaction?.output_text || fallbackText || '').trim();
+    res.json({ ok: true, text });
+  } catch (err) {
+    console.error('Verified STT error:', err);
+    const parsed = extractStatusAndMessage(err);
+    res.status(parsed.code && parsed.code >= 400 && parsed.code < 600 ? parsed.code : 500).json({
+      error: parsed.message || 'Failed to transcribe voice message.',
+    });
+  }
+});
+
+// Verified-only Text-to-Speech (Text -> Voice) powered by Gemini Audio v1beta
+app.post('/api/ai/tts', async (req, res) => {
+  const authCheck = await requireActiveVerifiedCaller(req);
+  if (!authCheck.ok) {
+    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
+    return;
+  }
+
+  const audioAi = getAudioAiClient();
+  if (!audioAi) {
+    res.status(503).json({ error: 'Text-to-voice AI key is not configured.' });
+    return;
+  }
+
+  try {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Text is required for speech synthesis.' });
+      return;
+    }
+    const boundedText = rawText.slice(0, 1200);
+    const voice =
+      typeof req.body?.voice === 'string' && req.body.voice.trim()
+        ? req.body.voice.trim()
+        : 'Kore';
+
+    let interaction: any = null;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        interaction = await (audioAi as any).interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [{ type: 'text', text: boundedText }],
+          response_format: { type: 'audio' },
+          generation_config: { speech_config: [{ voice }] },
+          store: false,
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2 && isRetryableOverload(err)) {
+          await sleep(450 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!interaction && lastErr) {
+      throw lastErr;
+    }
+
+    const fallbackAudio = Array.isArray(interaction?.outputs)
+      ? interaction.outputs.find((part: any) => part?.type === 'audio' && typeof part?.data === 'string')?.data
+      : '';
+    const audioBase64 = interaction?.output_audio?.data || fallbackAudio;
+    const outMimeType = interaction?.output_audio?.mime_type || 'audio/wav';
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      res.status(500).json({ error: 'Speech synthesis produced no audio output.' });
+      return;
+    }
+
+    res.json({ ok: true, audioBase64, mimeType: outMimeType });
+  } catch (err) {
+    console.error('Verified TTS error:', err);
+    const parsed = extractStatusAndMessage(err);
+    res.status(parsed.code && parsed.code >= 400 && parsed.code < 600 ? parsed.code : 500).json({
+      error: parsed.message || 'Failed to convert text to voice.',
     });
   }
 });

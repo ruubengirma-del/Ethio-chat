@@ -7,6 +7,10 @@ import { compressImage, processPostVideoFile } from '../../lib/mediaCompression'
 import { dispatchMentionNotifications } from '../../lib/socialHelpers';
 import { Post, MediaType, AudienceVisibility } from '../../types';
 import { AudienceSelector } from '../common/AudienceSelector';
+import { PremiumComposerTools } from '../common/VoiceTextTools';
+import { PremiumRichText } from '../common/PremiumRichText';
+import { StyledUserName } from '../common/StyledUserName';
+import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   X,
@@ -42,10 +46,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   groupContext = null,
 }) => {
-  const { userProfile, allUsers } = useAuth();
+  const { userProfile, allUsers, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
   useBackHandler(isOpen, onClose);
+  const isVerified = isUserGoldVerified(userProfile?.userId);
   const [content, setContent] = useState('');
+  const [textColor, setTextColor] = useState<string>('default');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
   const [photos, setPhotos] = useState<PendingPhoto[]>([]);
@@ -70,6 +76,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   if (!isOpen || !userProfile) return null;
 
@@ -137,7 +144,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setIsCompressing(true);
     setVideoUploadPct(0);
     try {
-      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct));
+      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct), {
+        fastMode: isVerified,
+      });
       setPhotos([]);
       setMediaUrl(res.url);
       setMediaType('video');
@@ -194,8 +203,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       authorId: userProfile.userId,
       authorUsername: userProfile.username,
       authorDisplayName: userProfile.displayName,
-      ...(userProfile.photoURL ? { authorPhotoURL: userProfile.photoURL } : {}),
+      authorPhotoURL: userProfile.photoURL,
       content: content.trim(),
+      ...(isVerified && textColor !== 'default' ? { textColor } : {}),
       mediaUrl: isMultiPhoto
         ? previewThumbs[0] || ''
         : mediaType === 'image'
@@ -264,6 +274,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         colors: ['#7560DF', '#9E8CF8', '#FFD166'],
       });
       setContent('');
+      setTextColor('default');
       removeAllMedia();
       setCommentsDisabled(false);
       onClose();
@@ -326,22 +337,48 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               className="w-11 h-11 rounded-full object-cover ring-2 ring-[#7560DF]/30"
             />
             <div>
-              <div className="font-bold text-sm text-slate-900 dark:text-white">
-                {userProfile.displayName}
+              <div className="font-bold text-sm text-slate-900 dark:text-white inline-flex items-center gap-1">
+                <StyledUserName userId={userProfile.userId} name={userProfile.displayName} />
+                <GoldVerifiedBadge userId={userProfile.userId} size="xs" />
               </div>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                @{userProfile.username}
-              </span>
+              <div>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  @{userProfile.username}
+                </span>
+              </div>
             </div>
           </div>
 
           <textarea
+            ref={textareaRef}
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="Write a post, @mention someone, or attach up to 200 photos / video..."
             rows={4}
             maxLength={2000}
             className="w-full text-base bg-transparent border-0 focus:ring-0 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none outline-none leading-relaxed"
+          />
+
+          {/* Live Rich Preview for Verified 50 Colors / Inline Emojis / Stickers */}
+          {isVerified &&
+            content.trim() &&
+            (textColor !== 'default' || /\[\[(pe|sticker):[a-z0-9_]+\]\]/.test(content)) && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f1a3b] border border-purple-200/70 dark:border-purple-900/50 text-sm leading-relaxed break-words whitespace-pre-wrap">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                  Live Preview
+                </div>
+                <PremiumRichText text={content} textColor={textColor} />
+              </div>
+            )}
+
+          {/* Verified Premium Tools: 50 Text Colors, Inline Emojis, Stickers, Voice <-> Text */}
+          <PremiumComposerTools
+            text={content}
+            onChangeText={setContent}
+            inputRef={textareaRef}
+            showColorPicker
+            selectedTextColor={textColor}
+            onSelectTextColor={setTextColor}
           />
 
           {/* Single or Multi-Photo Preview (up to 200) */}

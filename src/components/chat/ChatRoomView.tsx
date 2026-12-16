@@ -34,6 +34,10 @@ import { AudioRecorder } from './AudioRecorder';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText, PremiumStickerCard } from '../common/PremiumRichText';
+import { PremiumComposerTools, MessageVoiceTextAction } from '../common/VoiceTextTools';
+import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
   ArrowLeft, 
@@ -104,8 +108,10 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     nowTickMs,
     blockUser,
     unblockUser,
+    isUserGoldVerified,
   } = useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(userProfile && isUserGoldVerified(userProfile.userId));
   const [liveGroupRoom, setLiveGroupRoom] = useState<ChatRoom | undefined>(groupRoom);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedMessage[]>([]);
@@ -446,6 +452,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const updateParentChatDoc = async (lastMessageText: string, skipNotify = false) => {
     if (!userProfile) return;
     const now = new Date().toISOString();
+    const cleanLastMessage = formatRichPreviewText(lastMessageText);
     if (isGroup) {
       const members = liveGroupRoom?.participantIds || [];
       const unreadPatch: Record<string, any> = {};
@@ -458,7 +465,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       }
 
       await updateDoc(doc(db, 'chats', chatId), {
-        lastMessage: lastMessageText,
+        lastMessage: cleanLastMessage,
         lastMessageTime: now,
         lastSenderId: userProfile.userId,
         ...unreadPatch,
@@ -476,14 +483,14 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 actor: userProfile,
                 type: 'group',
                 chatId,
-                text: `${groupName}: ${lastMessageText}`,
+                text: `${groupName}: ${cleanLastMessage}`,
               });
               void dispatchPushNotification({
                 type: 'message',
                 toUserId: mid,
                 fromUsername: userProfile.username,
                 title: `${groupName} · ${userProfile.displayName}`,
-                text: lastMessageText,
+                text: cleanLastMessage,
                 chatId,
               });
             })
@@ -493,7 +500,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       await setDoc(doc(db, 'chats', chatId), {
         chatId,
         participantIds: [userProfile.userId, recipient.userId],
-        lastMessage: lastMessageText,
+        lastMessage: cleanLastMessage,
         lastMessageTime: now,
         lastSenderId: userProfile.userId,
         ...(skipNotify ? {} : { unreadCounts: { [recipient.userId]: increment(1) } }),
@@ -506,7 +513,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           toUserId: recipient.userId,
           fromUsername: userProfile.username,
           title: userProfile.displayName,
-          text: lastMessageText,
+          text: cleanLastMessage,
           chatId,
         });
       }
@@ -644,35 +651,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     }
   };
 
-  // Send or Save Edited Message (Text)
-  const handleSendTextMessage = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!inputText.trim() || !userProfile || isBlocked || !canPostInRoom) return;
-
-    const text = inputText.trim();
-
-    // If editing an existing own sent message
-    if (editingMessage) {
-      const targetMsg = editingMessage;
-      setEditingMessage(null);
-      setInputText('');
-      try {
-        const editedAt = new Date().toISOString();
-        await updateDoc(doc(db, 'chats', chatId, 'messages', targetMsg.messageId), {
-          text,
-          editedAt
-        });
-        const latestMsg = combinedMessages[combinedMessages.length - 1];
-        if (latestMsg?.messageId === targetMsg.messageId) {
-          await updateParentChatDoc(text, true);
-        }
-      } catch (err) {
-        console.error('Failed to edit message:', err);
-      }
-      return;
-    }
-
-    setInputText('');
+  const sendDirectChatText = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || !userProfile || isBlocked || !canPostInRoom) return;
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     if (!isOnline()) {
@@ -723,6 +704,46 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     }
   };
 
+  // Send or Save Edited Message (Text)
+  const handleSendTextMessage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!inputText.trim() || !userProfile || isBlocked || !canPostInRoom) return;
+
+    const text = inputText.trim();
+
+    // If editing an existing own sent message
+    if (editingMessage) {
+      const targetMsg = editingMessage;
+      setEditingMessage(null);
+      setInputText('');
+      try {
+        const editedAt = new Date().toISOString();
+        await updateDoc(doc(db, 'chats', chatId, 'messages', targetMsg.messageId), {
+          text,
+          editedAt
+        });
+        const latestMsg = combinedMessages[combinedMessages.length - 1];
+        if (latestMsg?.messageId === targetMsg.messageId) {
+          await updateParentChatDoc(text, true);
+        }
+      } catch (err) {
+        console.error('Failed to edit message:', err);
+      }
+      return;
+    }
+
+    setInputText('');
+    await sendDirectChatText(text);
+  };
+
+  const blobToDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to encode audio.'));
+      reader.readAsDataURL(blob);
+    });
+
   const readFileAsDataUrl = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -763,7 +784,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         ? 'webm'
         : 'bin';
     const filename = msg.fileName || `ethio_chat_${msg.type}_${msg.messageId}.${ext}`;
-    await saveMediaToDevice(msg.mediaUrl, filename, msg.mimeType);
+    await saveMediaToDevice(msg.mediaUrl, filename, msg.mimeType, { fastMode: isViewerVerified });
     triggerSaveToast(t('saveToGallery'));
   };
 
@@ -830,7 +851,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       if (!isOnline()) {
         mediaUrl = await readFileAsDataUrl(file);
       } else {
-        const uploaded = await processChatVideoFile(file, (pct) => setVideoUploadPct(pct));
+        const uploaded = await processChatVideoFile(file, (pct) => setVideoUploadPct(pct), { fastMode: isViewerVerified });
         mediaUrl = uploaded.url;
         fileSize = uploaded.sizeBytes;
         mimeType = uploaded.mimeType;
@@ -1154,7 +1175,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-1 min-w-0">
                   <h3 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors leading-tight truncate">
-                    {recipient.displayName}
+                    <StyledUserName userId={recipient.userId} name={recipient.displayName} />
                   </h3>
                   <GoldVerifiedBadge userId={recipient.userId} size="xs" />
                 </div>
@@ -1336,7 +1357,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       <OnlineDot online={memberOnline} hidden={hideMemberOnline} size="xs" />
                     </div>
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {m.displayName}
+                      <StyledUserName userId={m.userId} name={m.displayName} />
                     </span>
                     <GoldVerifiedBadge userId={m.userId} size="xs" />
                     <OnlineStatusPill online={memberOnline} hidden={hideMemberOnline} compact />
@@ -1390,7 +1411,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       {!u.hideOnlineStatus && (
                         <span className={`w-1.5 h-1.5 rounded-full ${uOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                       )}
-                      <span>{u.displayName}</span>
+                      <StyledUserName userId={u.userId} name={u.displayName} />
                     </button>
                   );
                 })}
@@ -1478,6 +1499,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               !autoDownloadOn &&
               !loadedMediaIds.has(msg.messageId);
 
+            const pureSticker = msg.type === 'text' ? isPureStickerMessage(msg.text) : null;
+
             return (
               <div
                 key={msg.messageId}
@@ -1488,7 +1511,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                     onClick={() => onViewProfile(msg.senderId)}
                     className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] mb-0.5 ml-1 hover:underline"
                   >
-                    <span>{senderLabel}</span>
+                    <StyledUserName userId={msg.senderId} name={senderLabel} />
                     <GoldVerifiedBadge userId={msg.senderId} size="xs" />
                   </button>
                 )}
@@ -1503,18 +1526,35 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                     e.preventDefault();
                     setSelectedMessage(msg);
                   }}
-                  className={`select-none max-w-[78%] sm:max-w-[70%] rounded-2xl px-4 py-2.5 ${fontSizeClass} shadow-sm cursor-pointer active:scale-[0.99] transition-transform ${
-                    isMine
-                      ? 'bg-[#7560DF] text-white rounded-br-sm'
-                      : 'bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
+                  className={`select-none max-w-[78%] sm:max-w-[70%] rounded-2xl ${fontSizeClass} cursor-pointer active:scale-[0.99] transition-transform ${
+                    pureSticker
+                      ? 'px-1 py-1 bg-transparent shadow-none'
+                      : isMine
+                      ? 'px-4 py-2.5 shadow-sm bg-[#7560DF] text-white rounded-br-sm'
+                      : 'px-4 py-2.5 shadow-sm bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
                   }`}
                 >
                   {msg.type === 'text' && (
-                    <div className="space-y-1">
-                      <p className="leading-relaxed whitespace-pre-wrap break-words">
-                        {msg.text}
-                      </p>
-                    </div>
+                    pureSticker ? (
+                      <div className="flex flex-col items-center">
+                        <PremiumStickerCard sticker={pureSticker} size="md" />
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <p className="leading-relaxed whitespace-pre-wrap break-words">
+                          <PremiumRichText
+                            text={msg.text}
+                            onAccentSurface={isMine}
+                            stickerSize="sm"
+                          />
+                        </p>
+                        <MessageVoiceTextAction
+                          mode="tts"
+                          text={msg.text}
+                          onDarkBubble={isMine}
+                        />
+                      </div>
+                    )
                   )}
 
                   {msg.type === 'image' && msg.mediaUrl && (
@@ -1775,7 +1815,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   {msg.type === 'post' && (
                     <div className="space-y-2 my-0.5">
                       {msg.text && msg.text !== (msg.sharedPostContent || '').slice(0, 120) && (
-                        <p className="leading-relaxed whitespace-pre-wrap break-words">{msg.text}</p>
+                        <p className="leading-relaxed whitespace-pre-wrap break-words">
+                          <PremiumRichText text={msg.text} onAccentSurface={isMine} stickerSize="sm" />
+                        </p>
                       )}
                       <button
                         type="button"
@@ -1806,7 +1848,11 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                           />
                           <div className="min-w-0">
                             <p className="text-xs font-bold truncate">
-                              {msg.sharedPostAuthorName || 'Ethio Chat User'}
+                              <StyledUserName
+                                userId={msg.sharedPostAuthorId}
+                                name={msg.sharedPostAuthorName || 'Ethio Chat User'}
+                                onColoredSurface={isMine}
+                              />
                             </p>
                             {msg.sharedPostAuthorUsername && (
                               <p className="text-[10px] opacity-80 truncate">
@@ -1817,7 +1863,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                         </div>
                         {msg.sharedPostContent && (
                           <p className="text-xs line-clamp-3 opacity-95 leading-snug">
-                            {msg.sharedPostContent}
+                            <PremiumRichText text={msg.sharedPostContent} onAccentSurface={isMine} stickerSize="sm" />
                           </p>
                         )}
                         {msg.sharedPostMediaUrl && msg.sharedPostMediaType === 'image' && (
@@ -1838,57 +1884,64 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   )}
 
                   {msg.type === 'audio' && (
-                    <div className="flex items-center gap-2.5 py-1 min-w-[220px]">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          togglePlayAudio(msg.messageId, msg.mediaUrl);
-                        }}
-                        className={`p-2.5 rounded-full ${
-                          isMine
-                            ? 'bg-white/20 hover:bg-white/30 text-white'
-                            : 'bg-[#7560DF] hover:bg-[#624ec7] text-white'
-                        } transition-colors shrink-0`}
-                      >
-                        {currentlyPlayingAudio === msg.messageId ? (
-                          <Pause className="w-4 h-4" />
-                        ) : (
-                          <Play className="w-4 h-4 ml-0.5" />
-                        )}
-                      </button>
-
-                      <div className="flex-1 space-y-1">
-                        <div className="h-1.5 bg-black/20 dark:bg-white/20 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full ${isMine ? 'bg-white' : 'bg-[#7560DF]'}`}
-                            style={{
-                              width: currentlyPlayingAudio === msg.messageId ? `${audioProgress}%` : '0%'
-                            }}
-                          />
-                        </div>
-                        <div className="flex justify-between text-[10px] opacity-80 font-mono">
-                          <span>Voice note</span>
-                          <span>{msg.audioDuration ? `${msg.audioDuration}s` : '0:05'}</span>
-                        </div>
-                      </div>
-
-                      {msg.mediaUrl && (
+                    <div className="space-y-1.5 min-w-[220px]">
+                      <div className="flex items-center gap-2.5 py-1">
                         <button
-                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleSaveChatMessageAsset(msg);
+                            togglePlayAudio(msg.messageId, msg.mediaUrl);
                           }}
-                          className={`p-2 rounded-full transition-colors shrink-0 ${
+                          className={`p-2.5 rounded-full ${
                             isMine
-                              ? 'bg-white/15 hover:bg-white/30 text-white'
-                              : 'bg-[#7560DF]/15 hover:bg-[#7560DF]/25 text-[#7560DF] dark:text-[#B09EFC]'
-                          }`}
-                          title={t('saveToGallery')}
+                              ? 'bg-white/20 hover:bg-white/30 text-white'
+                              : 'bg-[#7560DF] hover:bg-[#624ec7] text-white'
+                          } transition-colors shrink-0`}
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          {currentlyPlayingAudio === msg.messageId ? (
+                            <Pause className="w-4 h-4" />
+                          ) : (
+                            <Play className="w-4 h-4 ml-0.5" />
+                          )}
                         </button>
-                      )}
+
+                        <div className="flex-1 space-y-1">
+                          <div className="h-1.5 bg-black/20 dark:bg-white/20 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full ${isMine ? 'bg-white' : 'bg-[#7560DF]'}`}
+                              style={{
+                                width: currentlyPlayingAudio === msg.messageId ? `${audioProgress}%` : '0%'
+                              }}
+                            />
+                          </div>
+                          <div className="flex justify-between text-[10px] opacity-80 font-mono">
+                            <span>Voice note</span>
+                            <span>{msg.audioDuration ? `${msg.audioDuration}s` : '0:05'}</span>
+                          </div>
+                        </div>
+
+                        {msg.mediaUrl && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSaveChatMessageAsset(msg);
+                            }}
+                            className={`p-2 rounded-full transition-colors shrink-0 ${
+                              isMine
+                                ? 'bg-white/15 hover:bg-white/30 text-white'
+                                : 'bg-[#7560DF]/15 hover:bg-[#7560DF]/25 text-[#7560DF] dark:text-[#B09EFC]'
+                            }`}
+                            title={t('saveToGallery')}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <MessageVoiceTextAction
+                        mode="stt"
+                        audioUrl={msg.mediaUrl}
+                        onDarkBubble={isMine}
+                      />
                     </div>
                   )}
 
@@ -1969,7 +2022,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-purple-950/40">
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400 truncate max-w-[230px]">
                 {selectedMessage.type === 'text'
-                  ? selectedMessage.text
+                  ? formatRichPreviewText(selectedMessage.text)
                   : selectedMessage.type === 'image'
                   ? '📷 Photo'
                   : selectedMessage.type === 'video'
@@ -2291,7 +2344,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             <div className="px-4 py-2 bg-[#7560DF]/10 border-b border-[#7560DF]/20 flex items-center justify-between text-xs">
               <div className="flex items-center gap-2 text-[#7560DF] dark:text-[#B09EFC] font-bold truncate">
                 <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t('editingMessage')}: "{editingMessage.text}"</span>
+                <span className="truncate">{t('editingMessage')}: "{formatRichPreviewText(editingMessage.text)}"</span>
               </div>
               <button
                 type="button"
@@ -2303,6 +2356,22 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+          )}
+
+          {!isRecordingAudio && !editingMessage && (
+            <div className="px-2.5 sm:px-3 pt-2 border-b border-slate-100 dark:border-purple-950/30">
+              <PremiumComposerTools
+                text={inputText}
+                onChangeText={setInputText}
+                inputRef={textInputRef}
+                compact
+                onSendSticker={(token) => sendDirectChatText(token)}
+                onSendGeneratedVoice={async (blob, durationSec) => {
+                  const dataUrl = await blobToDataUrl(blob);
+                  await handleSendVoiceNote(dataUrl, durationSec);
+                }}
+              />
             </div>
           )}
 
@@ -2427,7 +2496,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 await saveMediaToDevice(
                   lightboxMedia.mediaUrl,
                   lightboxMedia.fileName || `ethio_chat_${lightboxMedia.messageId}.${ext}`,
-                  lightboxMedia.mimeType
+                  lightboxMedia.mimeType,
+                  { fastMode: isViewerVerified }
                 );
                 triggerSaveToast(t('saveToGallery'));
               }

@@ -22,6 +22,8 @@ import {
   extractMentionUsernames,
 } from '../../lib/socialHelpers';
 import { AudienceSelector } from '../common/AudienceSelector';
+import { PremiumComposerTools } from '../common/VoiceTextTools';
+import { PremiumRichText } from '../common/PremiumRichText';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   X,
@@ -53,11 +55,13 @@ interface EditablePhoto {
 const MAX_PHOTOS_PER_POST = 200;
 
 export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onClose }) => {
-  const { userProfile, allUsers } = useAuth();
+  const { userProfile, allUsers, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
   useBackHandler(isOpen, onClose);
+  const isVerified = isUserGoldVerified(userProfile?.userId);
 
   const [content, setContent] = useState('');
+  const [textColor, setTextColor] = useState<string>('default');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState('');
   const [photos, setPhotos] = useState<EditablePhoto[]>([]);
@@ -75,10 +79,12 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
 
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     if (!isOpen || !post) return;
     setContent(post.content || '');
+    setTextColor(post.textColor || 'default');
     setMediaType(post.mediaType || 'none');
     setMediaUrl(post.mediaUrl || '');
     setVisibility(post.visibility || 'public');
@@ -180,7 +186,9 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
     setIsCompressing(true);
     setVideoUploadPct(0);
     try {
-      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct));
+      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct), {
+        fastMode: isVerified,
+      });
       photos.forEach((p) => {
         if (!p.isNew) {
           setRemovedPhotoIds((prev) => [...prev, p.photoId]);
@@ -267,6 +275,7 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
         const thumbs = photos.slice(0, 4).map((p) => p.thumbUrl || p.mediaUrl);
         await updateDoc(doc(db, 'posts', post.postId), {
           content: content.trim(),
+          ...(isVerified ? { textColor } : {}),
           mediaType: 'image',
           mediaUrl: thumbs[0] || '',
           previewPhotos: thumbs,
@@ -283,6 +292,7 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
           mediaType === 'image' ? photos[0]?.mediaUrl || mediaUrl : mediaType === 'video' ? mediaUrl : '';
         await updateDoc(doc(db, 'posts', post.postId), {
           content: content.trim(),
+          ...(isVerified ? { textColor } : {}),
           mediaType,
           mediaUrl: resolvedMediaUrl,
           previewPhotos: [],
@@ -347,12 +357,33 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           <textarea
+            ref={textareaRef}
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="Update your post text..."
             rows={4}
             maxLength={2000}
             className="w-full text-base bg-slate-50/70 dark:bg-[#201c38] rounded-2xl p-3.5 border border-slate-200/80 dark:border-purple-900/40 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none outline-none focus:ring-2 focus:ring-[#7560DF]"
+          />
+
+          {isVerified &&
+            content.trim() &&
+            (textColor !== 'default' || /\[\[(pe|sticker):[a-z0-9_]+\]\]/.test(content)) && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f1a3b] border border-purple-200/70 dark:border-purple-900/50 text-sm leading-relaxed break-words whitespace-pre-wrap">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                  Live Preview
+                </div>
+                <PremiumRichText text={content} textColor={textColor} />
+              </div>
+            )}
+
+          <PremiumComposerTools
+            text={content}
+            onChangeText={setContent}
+            inputRef={textareaRef}
+            showColorPicker
+            selectedTextColor={textColor}
+            onSelectTextColor={setTextColor}
           />
 
           {isLoadingPhotos && (

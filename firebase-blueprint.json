@@ -58,6 +58,9 @@
         "verifiedSearchPriority": { "type": "boolean", "description": "Verified Benefit toggle for ranking higher in user search results" },
         "verifiedFeaturedProfile": { "type": "boolean", "description": "Verified Benefit toggle for appearing in Featured Profiles spotlight" },
         "verifiedProfileTheme": { "type": "string", "enum": ["default", "royal_gold", "sapphire_crown", "emerald_aurora", "crimson_velvet", "obsidian_luxe"], "description": "Exclusive profile design theme for active Verified users" },
+        "verifiedNameColor": { "type": "string", "maxLength": 32, "description": "50-color display name palette ID (nc_01..nc_50 or default) for active Verified users" },
+        "profileVideoUrl": { "type": "string", "maxLength": 500, "description": "Up to 30-second profile intro video URL for active Verified users" },
+        "profileVideoDuration": { "type": "number", "description": "Profile intro video duration in seconds (max 30)" },
         "createdAt": { "type": "string", "description": "ISO timestamp" },
         "updatedAt": { "type": "string", "description": "ISO timestamp" }
       },
@@ -74,6 +77,7 @@
         "authorDisplayName": { "type": "string", "maxLength": 100, "description": "Author name" },
         "authorPhotoURL": { "type": "string", "maxLength": 500000, "description": "Author photo" },
         "content": { "type": "string", "maxLength": 2000, "description": "Text content of post" },
+        "textColor": { "type": "string", "maxLength": 32, "description": "Verified-exclusive post text color/gradient ID (nc_01..nc_50 or default)" },
         "mediaUrl": { "type": "string", "maxLength": 2000000, "description": "Compressed media data or URL" },
         "mediaType": { "type": "string", "enum": ["none", "image", "video"], "description": "Media type" },
         "previewPhotos": { "type": "array", "description": "Up to 4 lightweight thumbnails for multi-photo feed preview" },

@@ -46,6 +46,7 @@ import {
 import { useBackHandler } from '../../lib/backNavigation';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { StyledUserName } from '../common/StyledUserName';
 import { getStoredCallSpeakerBoost, setStoredCallSpeakerBoost } from '../../lib/callAudioBoost';
 
 interface SettingsViewProps {
@@ -210,7 +211,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 <h3 className="font-extrabold text-base text-slate-900 dark:text-white truncate">
-                  {userProfile.displayName}
+                  <StyledUserName userId={userProfile.userId} name={userProfile.displayName} />
                 </h3>
                 <GoldVerifiedBadge userId={userProfile.userId} size="sm" />
               </div>

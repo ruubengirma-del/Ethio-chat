@@ -119,6 +119,8 @@ export async function processVideoFile(file: File): Promise<{
 export const MAX_CHAT_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MAX_POST_VIDEO_BYTES = 790 * 1024 * 1024; // 790 MB
 export const MAX_POST_VIDEO_SECONDS = 30 * 60; // Strictly under 30 minutes (< 1800s)
+export const MAX_PROFILE_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_PROFILE_VIDEO_SECONDS = 30; // Strictly up to 30 seconds for Verified profile intro video
 
 export function getVideoDurationSeconds(file: File): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -171,9 +173,10 @@ async function persistVideoChunksToFirestore(params: {
   mimeType: string;
   scope: 'chat' | 'post';
   file: File;
+  fastMode?: boolean;
   onProgress?: (percent: number) => void;
 }): Promise<void> {
-  const { mediaId, fileName, mimeType, scope, file, onProgress } = params;
+  const { mediaId, fileName, mimeType, scope, file, fastMode, onProgress } = params;
   const ownerId = auth.currentUser?.uid || 'anonymous';
   const totalSize = file.size;
   const chunkCount = Math.max(1, Math.ceil(totalSize / PERSISTENT_CHUNK_BYTES));
@@ -190,16 +193,23 @@ async function persistVideoChunksToFirestore(params: {
     createdAt: new Date().toISOString(),
   });
 
-  const BATCH_CHUNKS = 4; // ~2.8 MB per batch commit (safely below Firestore 10 MiB batch limit)
+  const BATCH_CHUNKS = fastMode ? 8 : 4; // Verified fastMode commits larger parallel batches
   for (let startIdx = 0; startIdx < chunkCount; startIdx += BATCH_CHUNKS) {
     const endIdx = Math.min(startIdx + BATCH_CHUNKS, chunkCount);
     const batch = writeBatch(db);
 
-    for (let idx = startIdx; idx < endIdx; idx++) {
-      const byteStart = idx * PERSISTENT_CHUNK_BYTES;
-      const byteEnd = Math.min(byteStart + PERSISTENT_CHUNK_BYTES, totalSize);
-      const sliceBuf = await file.slice(byteStart, byteEnd).arrayBuffer();
-      const uint8 = new Uint8Array(sliceBuf);
+    const sliceBuffers = await Promise.all(
+      Array.from({ length: endIdx - startIdx }, (_, offset) => {
+        const idx = startIdx + offset;
+        const byteStart = idx * PERSISTENT_CHUNK_BYTES;
+        const byteEnd = Math.min(byteStart + PERSISTENT_CHUNK_BYTES, totalSize);
+        return file.slice(byteStart, byteEnd).arrayBuffer();
+      })
+    );
+
+    for (let offset = 0; offset < sliceBuffers.length; offset++) {
+      const idx = startIdx + offset;
+      const uint8 = new Uint8Array(sliceBuffers[offset]);
 
       batch.set(doc(db, 'mediaFiles', mediaId, 'chunks', String(idx)), {
         mediaId,
@@ -251,8 +261,10 @@ export async function deletePersistedVideoMedia(mediaUrl?: string): Promise<void
 export async function uploadVideoInChunks(
   file: File,
   scope: 'chat' | 'post',
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { fastMode?: boolean }
 ): Promise<{ url: string; sizeBytes: number; mimeType: string }> {
+  const fastMode = Boolean(options?.fastMode);
   const initResp = await fetch('/api/media/upload-init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -271,7 +283,7 @@ export async function uploadVideoInChunks(
 
   const uploadId = String(initData.uploadId);
   const finalFileName = String(initData.finalFileName || `${uploadId}.mp4`);
-  const chunkSize = 4 * 1024 * 1024; // 4 MB chunks (safe across reverse proxies)
+  const chunkSize = fastMode ? Math.floor(7.5 * 1024 * 1024) : 4 * 1024 * 1024;
   let offset = 0;
 
   while (offset < file.size) {
@@ -318,6 +330,7 @@ export async function uploadVideoInChunks(
     mimeType: resolvedMime,
     scope,
     file,
+    fastMode,
     onProgress,
   });
 
@@ -336,7 +349,8 @@ export async function uploadVideoInChunks(
  */
 export async function processPostVideoFile(
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { fastMode?: boolean }
 ): Promise<{ url: string; duration: number; sizeBytes: number; mimeType: string }> {
   if (file.size > MAX_POST_VIDEO_BYTES) {
     const fileMB = (file.size / (1024 * 1024)).toFixed(1);
@@ -352,10 +366,43 @@ export async function processPostVideoFile(
     );
   }
 
-  const uploaded = await uploadVideoInChunks(file, 'post', onProgress);
+  const uploaded = await uploadVideoInChunks(file, 'post', onProgress, options);
   return {
     url: uploaded.url,
     duration: Math.round(duration),
+    sizeBytes: uploaded.sizeBytes,
+    mimeType: uploaded.mimeType,
+  };
+}
+
+/**
+ * Verified-Only 30-Second Profile Video Validation & Upload:
+ * - Must be <= 30 seconds
+ * - Must not exceed 50 MB
+ */
+export async function processProfileVideoFile(
+  file: File,
+  onProgress?: (percent: number) => void,
+  options?: { fastMode?: boolean }
+): Promise<{ url: string; duration: number; sizeBytes: number; mimeType: string }> {
+  if (file.size > MAX_PROFILE_VIDEO_BYTES) {
+    const fileMB = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`Profile video rejected: ${fileMB} MB exceeds the 50 MB maximum limit.`);
+  }
+
+  const duration = await getVideoDurationSeconds(file);
+  if (duration > MAX_PROFILE_VIDEO_SECONDS + 0.5) {
+    throw new Error(
+      `Profile video must be 30 seconds or shorter (selected: ${Math.round(duration)}s).`
+    );
+  }
+
+  const uploaded = await uploadVideoInChunks(file, 'post', onProgress, {
+    fastMode: options?.fastMode ?? true,
+  });
+  return {
+    url: uploaded.url,
+    duration: Math.max(1, Math.min(MAX_PROFILE_VIDEO_SECONDS, Math.round(duration))),
     sizeBytes: uploaded.sizeBytes,
     mimeType: uploaded.mimeType,
   };
@@ -367,12 +414,13 @@ export async function processPostVideoFile(
  */
 export async function processChatVideoFile(
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { fastMode?: boolean }
 ): Promise<{ url: string; sizeBytes: number; mimeType: string }> {
   if (file.size > MAX_CHAT_VIDEO_BYTES) {
     const fileMB = (file.size / (1024 * 1024)).toFixed(1);
     throw new Error(`Video rejected: ${fileMB} MB exceeds the 50 MB chat limit.`);
   }
 
-  return uploadVideoInChunks(file, 'chat', onProgress);
+  return uploadVideoInChunks(file, 'chat', onProgress, options);
 }

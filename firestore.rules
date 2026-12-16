@@ -33,6 +33,7 @@ service cloud.firestore {
           'subscriptionPackage', 'subscriptionStartDate', 'premiumStartDate',
           'subscriptionExpiresAt', 'premiumExpiryDate', 'subscriptionDuration', 'approvedPaymentId',
           'verifiedSearchPriority', 'verifiedFeaturedProfile', 'verifiedProfileTheme',
+          'verifiedNameColor', 'profileVideoUrl', 'profileVideoDuration',
           'createdAt', 'updatedAt'
         ]) &&
         data.userId is string && data.userId.size() <= 128 &&
@@ -44,14 +45,17 @@ service cloud.firestore {
         (!('verifiedFeaturedProfile' in data) || data.verifiedFeaturedProfile is bool) &&
         (!('verifiedProfileTheme' in data) || data.verifiedProfileTheme in [
           'default', 'royal_gold', 'sapphire_crown', 'emerald_aurora', 'crimson_velvet', 'obsidian_luxe'
-        ]);
+        ]) &&
+        (!('verifiedNameColor' in data) || (data.verifiedNameColor is string && data.verifiedNameColor.size() <= 32)) &&
+        (!('profileVideoUrl' in data) || (data.profileVideoUrl is string && data.profileVideoUrl.size() <= 500)) &&
+        (!('profileVideoDuration' in data) || (data.profileVideoDuration is number && data.profileVideoDuration >= 0 && data.profileVideoDuration <= 30));
     }
 
     function isValidPost(data) {
       return data.keys().hasAll(['postId', 'authorId', 'authorUsername', 'authorDisplayName', 'content', 'mediaType']) &&
         data.keys().hasOnly([
           'postId', 'authorId', 'authorUsername', 'authorDisplayName', 'authorPhotoURL',
-          'content', 'mediaUrl', 'mediaType', 'previewPhotos', 'totalPhotosCount',
+          'content', 'textColor', 'mediaUrl', 'mediaType', 'previewPhotos', 'totalPhotosCount',
           'visibility', 'excludedUserIds', 'allowedUserIds',
           'commentsDisabled', 'groupId', 'groupName',
           'likesCount', 'commentsCount', 'sharesCount', 'viewsCount',
@@ -62,6 +66,7 @@ service cloud.firestore {
         data.authorUsername is string && data.authorUsername.size() <= 50 &&
         data.authorDisplayName is string && data.authorDisplayName.size() <= 100 &&
         data.content is string && data.content.size() <= 2000 &&
+        (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32)) &&
         data.mediaType in ['none', 'image', 'video'];
     }
 
@@ -536,7 +541,8 @@ service cloud.firestore {
           'isPremium', 'goldVerified', 'subscriptionStatus', 'premiumStatus',
           'subscriptionPackage', 'subscriptionStartDate', 'premiumStartDate',
           'subscriptionExpiresAt', 'premiumExpiryDate', 'subscriptionDuration', 'approvedPaymentId',
-          'verifiedSearchPriority', 'verifiedFeaturedProfile', 'verifiedProfileTheme'
+          'verifiedSearchPriority', 'verifiedFeaturedProfile', 'verifiedProfileTheme',
+          'verifiedNameColor', 'profileVideoUrl', 'profileVideoDuration'
         ]);
       allow update: if isValidId(userId) && incoming().userId == resource.data.userId && (
         (
@@ -574,7 +580,8 @@ service cloud.firestore {
           (
             isOwnerOrAdmin() ||
             !incoming().diff(resource.data).affectedKeys().hasAny([
-              'verifiedSearchPriority', 'verifiedFeaturedProfile', 'verifiedProfileTheme'
+              'verifiedSearchPriority', 'verifiedFeaturedProfile', 'verifiedProfileTheme',
+              'verifiedNameColor', 'profileVideoUrl', 'profileVideoDuration'
             ]) ||
             (isSignedIn() && request.auth.uid == userId && hasActiveSubscription(userId))
           )
@@ -677,8 +684,10 @@ service cloud.firestore {
     // Global Public & Audience-Filtered Posts
     match /posts/{postId} {
       allow read: if true;
-      allow create: if isValidId(postId) && isValidPost(incoming()) && incoming().postId == postId;
-      allow update: if isValidId(postId) && isValidPost(incoming());
+      allow create: if isValidId(postId) && isValidPost(incoming()) && incoming().postId == postId &&
+        (!('textColor' in incoming()) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
+      allow update: if isValidId(postId) && isValidPost(incoming()) &&
+        (!incoming().diff(resource.data).affectedKeys().hasAny(['textColor']) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
       allow delete: if isValidId(postId);
 
       // Likes subcollection

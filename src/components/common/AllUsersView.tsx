@@ -9,6 +9,7 @@ import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import { PullToRefreshBanner } from './PullToRefreshBanner';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
+import { StyledUserName } from './StyledUserName';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
   isFeaturedProfileActiveForUser,
@@ -382,7 +383,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                         >
                           <div className="flex items-center gap-1 min-w-0">
                             <h4 className="font-extrabold text-xs text-slate-900 dark:text-white truncate">
-                              {user.displayName}
+                              <StyledUserName userId={user.userId} name={user.displayName} />
                             </h4>
                             <GoldVerifiedBadge userId={user.userId} size="xs" />
                           </div>
@@ -638,7 +639,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                          {user.displayName}
+                          <StyledUserName userId={user.userId} name={user.displayName} />
                         </h4>
                         <GoldVerifiedBadge userId={user.userId} size="xs" />
                         <OnlineStatusPill online={online} hidden={hideOnline} compact />
@@ -753,7 +754,9 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1 min-w-0">
-                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">{u.displayName}</p>
+                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                            <StyledUserName userId={u.userId} name={u.displayName} />
+                          </p>
                           <GoldVerifiedBadge userId={u.userId} size="xs" />
                         </div>
                         <p className="text-xs text-[#7560DF] dark:text-[#A798F8] truncate">@{u.username}</p>

@@ -219,10 +219,15 @@ interface AuthContextType {
   subscriptionsMap: Record<string, UserSubscription>;
   isUserGoldVerified: (userId?: string | null) => boolean;
   getUserSubscription: (userId?: string | null) => UserSubscription | null;
+  getValidIdToken: (forceRefresh?: boolean) => Promise<string>;
+  promptSessionRefresh: () => void;
   updateVerifiedBenefits: (settings: {
-    verifiedSearchPriority: boolean;
-    verifiedFeaturedProfile: boolean;
-    verifiedProfileTheme: VerifiedProfileThemeId;
+    verifiedSearchPriority?: boolean;
+    verifiedFeaturedProfile?: boolean;
+    verifiedProfileTheme?: VerifiedProfileThemeId;
+    verifiedNameColor?: string;
+    profileVideoUrl?: string;
+    profileVideoDuration?: number;
   }) => Promise<void>;
 }
 
@@ -310,6 +315,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem(LOCAL_SESSION_KEY);
         setFirebaseAuthUser(user);
         setCurrentUser(user);
+        setPendingReauth(null);
+        user.getIdToken().then((tok) => {
+          if (tok) latestIdTokenRef.current = tok;
+        }).catch(() => {});
         backupCurrentFirebaseSession(user).catch(() => {});
       } else {
         const localRaw = localStorage.getItem(LOCAL_SESSION_KEY);
@@ -2227,6 +2236,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Switch seamlessly without asking for password again (while keeping any other vaulted Firebase sessions intact
     // and keeping hasVerifiedFirebaseSession = false for server-verified RBAC).
     await firebaseSignOut(auth).catch(() => {});
+    latestIdTokenRef.current = '';
     try {
       localStorage.setItem(
         LOCAL_SESSION_KEY,
@@ -2764,11 +2774,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [subscriptionsMap]
   );
 
+  const getValidIdToken = React.useCallback(
+    async (forceRefresh = false): Promise<string> => {
+      if (!currentUser?.uid) return '';
+      if (auth.currentUser && auth.currentUser.uid === currentUser.uid) {
+        const tok = await auth.currentUser.getIdToken(forceRefresh).catch(() => '');
+        if (tok) {
+          latestIdTokenRef.current = tok;
+          return tok;
+        }
+      }
+      if (typeof (currentUser as unknown as { getIdToken?: unknown })?.getIdToken === 'function') {
+        const tok = await (currentUser as unknown as FirebaseUser)
+          .getIdToken(forceRefresh)
+          .catch(() => '');
+        if (tok) {
+          latestIdTokenRef.current = tok;
+          return tok;
+        }
+      }
+      const restored = await restoreAccountFirebaseSession(currentUser.uid).catch(() => null);
+      if (restored && restored.uid === currentUser.uid) {
+        localStorage.removeItem(LOCAL_SESSION_KEY);
+        setFirebaseAuthUser(restored);
+        setCurrentUser(restored);
+        setPendingReauth(null);
+        const tok = await restored.getIdToken(forceRefresh).catch(() => '');
+        if (tok) {
+          latestIdTokenRef.current = tok;
+          return tok;
+        }
+      }
+      if (latestIdTokenRef.current && auth.currentUser && auth.currentUser.uid === currentUser.uid) {
+        return latestIdTokenRef.current;
+      }
+      return '';
+    },
+    [currentUser]
+  );
+
+  const promptSessionRefresh = React.useCallback(() => {
+    const targetEmail = userProfile?.email || currentUser?.email || '';
+    if (targetEmail) {
+      setPendingReauth({ email: targetEmail, reason: 'session_required' });
+    } else {
+      setIsAddingAccount(true);
+    }
+  }, [userProfile?.email, currentUser?.email]);
+
   const updateVerifiedBenefits = React.useCallback(
     async (settings: {
-      verifiedSearchPriority: boolean;
-      verifiedFeaturedProfile: boolean;
-      verifiedProfileTheme: VerifiedProfileThemeId;
+      verifiedSearchPriority?: boolean;
+      verifiedFeaturedProfile?: boolean;
+      verifiedProfileTheme?: VerifiedProfileThemeId;
+      verifiedNameColor?: string;
+      profileVideoUrl?: string;
+      profileVideoDuration?: number;
     }) => {
       if (!currentUser) {
         throw new Error('Please sign in first.');
@@ -2776,10 +2837,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!isSubscriptionActive(subscriptionsMap[currentUser.uid], Date.now())) {
         throw new Error('An active Verified subscription is required to manage Verified Benefits.');
       }
-      const idToken =
-        (await auth.currentUser?.getIdToken(true).catch(() => '')) ||
-        latestIdTokenRef.current ||
-        '';
+      const idToken = await getValidIdToken(true);
       if (!idToken) {
         throw new Error('Authentication session expired. Please sign in again.');
       }
@@ -2796,37 +2854,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verifiedSearchPriority?: boolean;
         verifiedFeaturedProfile?: boolean;
         verifiedProfileTheme?: VerifiedProfileThemeId;
+        verifiedNameColor?: string;
+        profileVideoUrl?: string;
+        profileVideoDuration?: number;
         updatedAt?: string;
       };
       if (!resp.ok) {
         throw new Error(json.error || 'Unable to save Verified Benefits settings.');
       }
 
-      setUserProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              verifiedSearchPriority: settings.verifiedSearchPriority,
-              verifiedFeaturedProfile: settings.verifiedFeaturedProfile,
-              verifiedProfileTheme: settings.verifiedProfileTheme,
-              ...(json.updatedAt ? { updatedAt: json.updatedAt } : {}),
-            }
-          : prev
-      );
+      const mergedPatch: Partial<UserProfile> = {
+        ...(typeof settings.verifiedSearchPriority === 'boolean'
+          ? { verifiedSearchPriority: settings.verifiedSearchPriority }
+          : {}),
+        ...(typeof settings.verifiedFeaturedProfile === 'boolean'
+          ? { verifiedFeaturedProfile: settings.verifiedFeaturedProfile }
+          : {}),
+        ...(settings.verifiedProfileTheme
+          ? { verifiedProfileTheme: settings.verifiedProfileTheme }
+          : {}),
+        ...(settings.verifiedNameColor !== undefined
+          ? { verifiedNameColor: settings.verifiedNameColor }
+          : {}),
+        ...(settings.profileVideoUrl !== undefined
+          ? { profileVideoUrl: settings.profileVideoUrl }
+          : {}),
+        ...(settings.profileVideoDuration !== undefined
+          ? { profileVideoDuration: settings.profileVideoDuration }
+          : {}),
+        ...(json.updatedAt ? { updatedAt: json.updatedAt } : {}),
+      };
+
+      setUserProfile((prev) => (prev ? { ...prev, ...mergedPatch } : prev));
       setAllUsers((prev) =>
-        prev.map((u) =>
-          u.userId === currentUser.uid
-            ? {
-                ...u,
-                verifiedSearchPriority: settings.verifiedSearchPriority,
-                verifiedFeaturedProfile: settings.verifiedFeaturedProfile,
-                verifiedProfileTheme: settings.verifiedProfileTheme,
-              }
-            : u
-        )
+        prev.map((u) => (u.userId === currentUser.uid ? { ...u, ...mergedPatch } : u))
       );
     },
-    [currentUser, subscriptionsMap]
+    [currentUser, subscriptionsMap, getValidIdToken]
   );
 
   return (
@@ -2903,6 +2967,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         subscriptionsMap,
         isUserGoldVerified,
         getUserSubscription,
+        getValidIdToken,
+        promptSessionRefresh,
         updateVerifiedBenefits,
       }}
     >

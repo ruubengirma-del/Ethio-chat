@@ -14,6 +14,7 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
+import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import {
   Heart,
   MessageCircle,
@@ -44,6 +45,9 @@ import { EditPostModal } from './EditPostModal';
 import { ReportModal } from './ReportModal';
 import { MultiPhotoGalleryModal } from './MultiPhotoGalleryModal';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText } from '../common/PremiumRichText';
+import { MessageVoiceTextAction } from '../common/VoiceTextTools';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { useBackHandler } from '../../lib/backNavigation';
@@ -63,9 +67,10 @@ export const PostCard: React.FC<PostCardProps> = ({
   onOpenGroup,
   highlighted = false,
 }) => {
-  const { currentUser, userProfile, allUsers, followingIds, nowTickMs, followUser, unfollowUser } =
+  const { currentUser, userProfile, allUsers, followingIds, nowTickMs, followUser, unfollowUser, isUserGoldVerified } =
     useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(currentUser && isUserGoldVerified(currentUser.uid));
   const [hasLiked, setHasLiked] = useState<boolean>(false);
   const [likesCount, setLikesCount] = useState<number>(post.likesCount || 0);
   const [sharesCount, setSharesCount] = useState<number>(post.sharesCount || 0);
@@ -215,7 +220,7 @@ export const PostCard: React.FC<PostCardProps> = ({
           actor: userProfile,
           type: 'like',
           postId: post.postId,
-          text: post.content ? post.content.slice(0, 80) : 'your photo/video',
+          text: post.content ? formatRichPreviewText(post.content).slice(0, 80) : 'your photo/video',
         });
       } else {
         await deleteDoc(likeDocRef);
@@ -258,14 +263,16 @@ export const PostCard: React.FC<PostCardProps> = ({
     }
   };
 
-  // Real File Manager / Gallery Download for both Images and Videos
+  // Real File Manager / Gallery Download for both Images and Videos (Turbo fastMode for Verified users)
   const handleDownloadMedia = async () => {
     if (!post.mediaUrl || isDownloading) return;
     setIsDownloading(true);
     try {
       const ext = post.mediaType === 'video' ? 'mp4' : 'jpg';
       const mime = post.mediaType === 'video' ? 'video/mp4' : 'image/jpeg';
-      await saveMediaToDevice(post.mediaUrl, `ethio_chat_${post.postId}.${ext}`, mime);
+      await saveMediaToDevice(post.mediaUrl, `ethio_chat_${post.postId}.${ext}`, mime, {
+        fastMode: isViewerVerified,
+      });
     } finally {
       setIsDownloading(false);
     }
@@ -308,22 +315,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     }
   };
 
-  const renderFormattedContent = (text: string) => {
-    const words = text.split(/(\s+)/);
-    return words.map((word, i) => {
-      if ((word.startsWith('#') || word.startsWith('@')) && word.length > 1) {
-        return (
-          <span
-            key={i}
-            className="text-[#7560DF] dark:text-[#A798F8] font-semibold hover:underline cursor-pointer"
-          >
-            {word}
-          </span>
-        );
-      }
-      return word;
-    });
-  };
+  // Formatted post content is handled via <PremiumRichText />
 
   const renderVisibilityBadge = () => {
     const v = post.visibility || 'public';
@@ -418,7 +410,11 @@ export const PostCard: React.FC<PostCardProps> = ({
                   </button>
                 )}
                 <span className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] transition-colors inline-flex items-center gap-1 min-w-0 max-w-full">
-                  <span className="truncate">{post.authorDisplayName}</span>
+                  <StyledUserName
+                    userId={post.authorId}
+                    name={post.authorDisplayName}
+                    className="truncate"
+                  />
                   <GoldVerifiedBadge userId={post.authorId} size="xs" />
                 </span>
                 <span className="text-slate-400 text-xs">·</span>
@@ -567,10 +563,13 @@ export const PostCard: React.FC<PostCardProps> = ({
           </div>
         </div>
 
-        {/* Post Text Body */}
+        {/* Post Text Body + Verified TTS Listen */}
         {post.content && (
-          <div className="px-5 pb-3.5 text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-relaxed break-words">
-            {renderFormattedContent(post.content)}
+          <div className="px-5 pb-3.5 space-y-1.5">
+            <div className="text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap">
+              <PremiumRichText text={post.content} textColor={post.textColor} />
+            </div>
+            <MessageVoiceTextAction mode="tts" text={post.content} />
           </div>
         )}
 
@@ -914,9 +913,11 @@ export const PostCard: React.FC<PostCardProps> = ({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                            {displayName}
-                          </p>
+                          <StyledUserName
+                            userId={liker.userId}
+                            name={displayName}
+                            className="font-bold text-sm text-slate-900 dark:text-white truncate"
+                          />
                           <GoldVerifiedBadge userId={liker.userId} size="xs" />
                           <OnlineStatusPill online={likerOnline} hidden={hideLikerOnline} compact />
                         </div>

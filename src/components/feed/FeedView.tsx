@@ -20,6 +20,7 @@ import { CommentsModal } from './CommentsModal';
 import { CreateStoryModal } from './CreateStoryModal';
 import { StoryViewerModal } from './StoryViewerModal';
 import { OnlineDot } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
 import { 
   Plus, 
   Image as ImageIcon, 
@@ -460,7 +461,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   </span>
                 </div>
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate w-14 text-center">
-                  {st.authorId === currentUser?.uid ? 'Your Story' : st.authorDisplayName.split(' ')[0]}
+                  {st.authorId === currentUser?.uid ? (
+                    'Your Story'
+                  ) : (
+                    <StyledUserName userId={st.authorId} name={st.authorDisplayName.split(' ')[0]} />
+                  )}
                 </span>
               </div>
             );

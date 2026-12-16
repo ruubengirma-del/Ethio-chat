@@ -1,0 +1,771 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Sparkles,
+  Sticker,
+  Mic,
+  Square,
+  Volume2,
+  FileText,
+  Palette,
+  Lock,
+  Loader2,
+  Send,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import {
+  buildPremiumEmojiToken,
+  buildStickerToken,
+  EMOJI_CATEGORIES,
+  EmojiCategoryId,
+  insertTokenAtCursor,
+  STICKER_CATEGORIES,
+  StickerCategoryId,
+  stripTokensForSpeech,
+  VERIFIED_PREMIUM_EMOJIS,
+  VERIFIED_STICKER_PACK,
+} from '../../lib/premiumEmojisAndStickers';
+import { VERIFIED_NAME_COLORS } from '../../lib/verifiedNameColors';
+import { PremiumEmojiInline, PremiumStickerCard } from './PremiumRichText';
+import { AppLanguage } from '../../types';
+import { TRANSLATIONS } from '../../lib/i18n';
+import { useLanguage } from '../../context/LanguageContext';
+
+const TTS_CACHE_MAX = 40;
+const ttsBlobCache = new Map<string, { blob: Blob; url: string }>();
+
+function base64ToBlob(b64: string, mimeType: string): Blob {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('Failed to read audio data.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function transcribeAudioWithVerifiedGemini(
+  source: Blob | string,
+  idToken: string
+): Promise<string> {
+  let blob: Blob;
+  if (typeof source === 'string') {
+    const resp = await fetch(source);
+    if (!resp.ok) throw new Error('Unable to load audio for transcription.');
+    blob = await resp.blob();
+  } else {
+    blob = source;
+  }
+
+  const audioBase64 = await blobToBase64(blob);
+  const mimeType = blob.type || 'audio/webm';
+
+  const res = await fetch('/api/ai/transcribe', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ audioBase64, mimeType }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'Voice to text failed.');
+  }
+  return String(data?.text || '').trim();
+}
+
+export async function synthesizeSpeechWithVerifiedGemini(
+  rawText: string,
+  idToken: string
+): Promise<{ blob: Blob; url: string }> {
+  const cleanText = stripTokensForSpeech(rawText);
+  if (!cleanText) {
+    throw new Error('No readable text to convert into voice.');
+  }
+
+  const cacheKey = cleanText.slice(0, 600);
+  const cached = ttsBlobCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const res = await fetch('/api/ai/tts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ text: cleanText }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.audioBase64) {
+    throw new Error(data?.error || 'Text to voice failed.');
+  }
+
+  const blob = base64ToBlob(String(data.audioBase64), String(data.mimeType || 'audio/wav'));
+  const url = URL.createObjectURL(blob);
+  if (ttsBlobCache.size >= TTS_CACHE_MAX) {
+    const oldestKey = ttsBlobCache.keys().next().value;
+    if (oldestKey) {
+      const old = ttsBlobCache.get(oldestKey);
+      if (old) URL.revokeObjectURL(old.url);
+      ttsBlobCache.delete(oldestKey);
+    }
+  }
+  const entry = { blob, url };
+  ttsBlobCache.set(cacheKey, entry);
+  return entry;
+}
+
+interface PremiumComposerToolsProps {
+  text: string;
+  onChangeText: (nextText: string) => void;
+  inputRef?: React.RefObject<HTMLTextAreaElement | HTMLInputElement | null>;
+  onSendSticker?: (stickerToken: string) => Promise<void> | void;
+  onSendGeneratedVoice?: (audioBlob: Blob, durationSec: number, sourceText: string) => Promise<void> | void;
+  showColorPicker?: boolean;
+  selectedTextColor?: string;
+  onSelectTextColor?: (colorId: string) => void;
+  language?: AppLanguage;
+  onRequireVerified?: () => void;
+  compact?: boolean;
+}
+
+export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
+  text,
+  onChangeText,
+  inputRef,
+  onSendSticker,
+  onSendGeneratedVoice,
+  showColorPicker = false,
+  selectedTextColor = 'default',
+  onSelectTextColor,
+  language = 'en',
+  onRequireVerified,
+  compact = false,
+}) => {
+  const { currentUser, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
+  const { language: ctxLanguage } = useLanguage();
+  const effectiveLang = language !== 'en' ? language : ctxLanguage;
+  const isVerified = isUserGoldVerified(currentUser?.uid);
+  const t = TRANSLATIONS[effectiveLang] || TRANSLATIONS.en;
+
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'emojis' | 'stickers' | 'colors'>('none');
+  const [emojiCategory, setEmojiCategory] = useState<EmojiCategoryId>('all');
+  const [stickerCategory, setStickerCategory] = useState<StickerCategoryId>('vip');
+  const [isDictating, setIsDictating] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [generatedAudio, setGeneratedAudio] = useState<{ blob: Blob; url: string; sourceText: string } | null>(null);
+  const [toolError, setToolError] = useState('');
+  const [needsSessionRefresh, setNeedsSessionRefresh] = useState(false);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((tr) => tr.stop());
+      }
+    };
+  }, []);
+
+  const handleLockedClick = () => {
+    setNeedsSessionRefresh(false);
+    setToolError(t.verifiedOnlyFeatureNotice || 'Verified Premium subscription required.');
+    onRequireVerified?.();
+  };
+
+  const toggleDrawer = (drawer: 'emojis' | 'stickers' | 'colors') => {
+    if (!isVerified) {
+      handleLockedClick();
+      return;
+    }
+    setToolError('');
+    setNeedsSessionRefresh(false);
+    setActiveDrawer((prev) => (prev === drawer ? 'none' : drawer));
+  };
+
+  const handleInsertEmoji = (emojiId: string) => {
+    if (!isVerified) {
+      handleLockedClick();
+      return;
+    }
+    const token = buildPremiumEmojiToken(emojiId);
+    const el = inputRef?.current || null;
+    const { nextValue, nextCursor } = insertTokenAtCursor(el, text, token);
+    onChangeText(nextValue);
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(nextCursor, nextCursor);
+        } catch {
+          // ignore selection error on unsupported inputs
+        }
+      }
+    }, 0);
+  };
+
+  const handlePickSticker = async (stickerId: string) => {
+    if (!isVerified) {
+      handleLockedClick();
+      return;
+    }
+    const token = buildStickerToken(stickerId);
+    if (onSendSticker) {
+      setActiveDrawer('none');
+      await onSendSticker(token);
+      return;
+    }
+    const el = inputRef?.current || null;
+    const spacer = text && !text.endsWith(' ') && !text.endsWith('\n') ? ' ' : '';
+    const { nextValue, nextCursor } = insertTokenAtCursor(el, text, `${spacer}${token} `);
+    onChangeText(nextValue);
+    setActiveDrawer('none');
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(nextCursor, nextCursor);
+        } catch {}
+      }
+    }, 0);
+  };
+
+  const handleVoiceToTextToggle = async () => {
+    if (!isVerified || !currentUser) {
+      handleLockedClick();
+      return;
+    }
+    setToolError('');
+    setNeedsSessionRefresh(false);
+
+    if (isDictating) {
+      mediaRecorderRef.current?.stop();
+      setIsDictating(false);
+      return;
+    }
+
+    const preflightToken = await getValidIdToken();
+    if (!preflightToken) {
+      setNeedsSessionRefresh(true);
+      setToolError('Please sign in once to refresh your session for Voice → Text.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        streamRef.current = null;
+        const audioBlob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (audioBlob.size < 200) return;
+        setIsTranscribing(true);
+        try {
+          const idToken = await getValidIdToken(true);
+          if (!idToken) {
+            setNeedsSessionRefresh(true);
+            throw new Error('Please sign in once to refresh your session for Voice → Text.');
+          }
+          const transcript = await transcribeAudioWithVerifiedGemini(audioBlob, idToken);
+          if (transcript) {
+            const el = inputRef?.current || null;
+            const prefix = text && !text.endsWith(' ') && !text.endsWith('\n') ? ' ' : '';
+            const { nextValue, nextCursor } = insertTokenAtCursor(el, text, `${prefix}${transcript}`);
+            onChangeText(nextValue);
+            setTimeout(() => {
+              if (el) {
+                el.focus();
+                try {
+                  el.setSelectionRange(nextCursor, nextCursor);
+                } catch {}
+              }
+            }, 0);
+          } else {
+            setToolError('No speech detected. Please speak clearly and try again.');
+          }
+        } catch (err: any) {
+          setToolError(err?.message || 'Could not convert voice to text.');
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start();
+      setIsDictating(true);
+    } catch {
+      setToolError('Microphone permission required for Voice to Text.');
+    }
+  };
+
+  const handleTextToVoice = async () => {
+    if (!isVerified || !currentUser) {
+      handleLockedClick();
+      return;
+    }
+    if (!stripTokensForSpeech(text)) {
+      setNeedsSessionRefresh(false);
+      setToolError(t.typeTextFirstForVoice || 'Write text first to convert to voice.');
+      return;
+    }
+    setToolError('');
+    setNeedsSessionRefresh(false);
+    setIsSynthesizing(true);
+    try {
+      const idToken = await getValidIdToken(true);
+      if (!idToken) {
+        setNeedsSessionRefresh(true);
+        throw new Error('Please sign in once to refresh your session for Text → Voice.');
+      }
+      const result = await synthesizeSpeechWithVerifiedGemini(text, idToken);
+      setGeneratedAudio({ blob: result.blob, url: result.url, sourceText: text });
+    } catch (err: any) {
+      setToolError(err?.message || 'Text to voice conversion failed.');
+    } finally {
+      setIsSynthesizing(false);
+    }
+  };
+
+  const handleSendVoiceClip = async () => {
+    if (!generatedAudio || !onSendGeneratedVoice) return;
+    const estDuration = Math.max(2, Math.min(180, Math.round(generatedAudio.sourceText.split(/\s+/).length * 0.45)));
+    await onSendGeneratedVoice(generatedAudio.blob, estDuration, generatedAudio.sourceText);
+    setGeneratedAudio(null);
+  };
+
+  const filteredEmojis =
+    emojiCategory === 'all'
+      ? VERIFIED_PREMIUM_EMOJIS
+      : VERIFIED_PREMIUM_EMOJIS.filter((item) => item.category === emojiCategory);
+  const filteredStickers = VERIFIED_STICKER_PACK.filter((s) => s.category === stickerCategory);
+
+  return (
+    <div className="space-y-2">
+      <div className={`flex flex-wrap items-center gap-1.5 ${compact ? 'text-[11px]' : 'text-xs'}`}>
+        {/* Premium Inline Emojis & World Flags */}
+        <button
+          type="button"
+          onClick={() => toggleDrawer('emojis')}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
+            activeDrawer === 'emojis'
+              ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+              : isVerified
+              ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/50 hover:bg-amber-100'
+              : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+          }`}
+          title={t.premiumEmojisLabel || 'Premium Emojis & Flags'}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>{t.premiumEmojisShort || 'Emojis'}</span>
+          {!isVerified && <Lock className="w-3 h-3" />}
+        </button>
+
+        {/* Rich Stickers */}
+        <button
+          type="button"
+          onClick={() => toggleDrawer('stickers')}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
+            activeDrawer === 'stickers'
+              ? 'bg-[#7560DF] text-white border-[#7560DF] shadow-sm'
+              : isVerified
+              ? 'bg-[#F1EDFE] dark:bg-[#231c44] text-[#7560DF] dark:text-[#B09EFC] border-[#7560DF]/25 hover:bg-[#e5ddfd]'
+              : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+          }`}
+          title={t.stickersLabel || 'Stickers'}
+        >
+          <Sticker className="w-3.5 h-3.5" />
+          <span>{t.stickersLabel || 'Stickers'}</span>
+          {!isVerified && <Lock className="w-3 h-3" />}
+        </button>
+
+        {/* Voice -> Text */}
+        <button
+          type="button"
+          onClick={handleVoiceToTextToggle}
+          disabled={isTranscribing}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
+            isDictating
+              ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+              : isVerified
+              ? 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/50 hover:bg-sky-100'
+              : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+          }`}
+          title={t.voiceToText || 'Voice → Text'}
+        >
+          {isTranscribing ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : isDictating ? (
+            <Square className="w-3.5 h-3.5 fill-current" />
+          ) : (
+            <Mic className="w-3.5 h-3.5" />
+          )}
+          <span>{isDictating ? t.stopBtn || 'Stop' : isTranscribing ? '...' : t.voiceToTextShort || 'Voice→Text'}</span>
+          {!isVerified && <Lock className="w-3 h-3" />}
+        </button>
+
+        {/* Text -> Voice */}
+        <button
+          type="button"
+          onClick={handleTextToVoice}
+          disabled={isSynthesizing}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
+            isVerified
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50 hover:bg-emerald-100'
+              : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+          }`}
+          title={t.textToVoice || 'Text → Voice'}
+        >
+          {isSynthesizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
+          <span>{t.textToVoiceShort || 'Text→Voice'}</span>
+          {!isVerified && <Lock className="w-3 h-3" />}
+        </button>
+
+        {/* 80 Post Text Colors (Post / Edit Post) */}
+        {showColorPicker && (
+          <button
+            type="button"
+            onClick={() => toggleDrawer('colors')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
+              activeDrawer === 'colors' || (selectedTextColor && selectedTextColor !== 'default')
+                ? 'bg-fuchsia-600 text-white border-fuchsia-600 shadow-sm'
+                : isVerified
+                ? 'bg-fuchsia-50 dark:bg-fuchsia-950/30 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-800/50 hover:bg-fuchsia-100'
+                : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+            }`}
+            title={t.postTextColorLabel || '80 Text Colors'}
+          >
+            <Palette className="w-3.5 h-3.5" />
+            <span>{t.postColorsShort || '80 Colors'}</span>
+            {!isVerified && <Lock className="w-3 h-3" />}
+          </button>
+        )}
+      </div>
+
+      {toolError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300">
+          <span className="flex-1 min-w-[160px]">{toolError}</span>
+          <div className="flex items-center gap-1.5">
+            {needsSessionRefresh && (
+              <button
+                type="button"
+                onClick={promptSessionRefresh}
+                className="px-2.5 py-1 rounded-lg bg-[#7560DF] hover:bg-[#624ec7] text-white text-[11px] font-bold"
+              >
+                Sign In
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setToolError('');
+                setNeedsSessionRefresh(false);
+              }}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Text-to-Voice preview & optional direct Send */}
+      {generatedAudio && (
+        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50">
+          <audio src={generatedAudio.url} controls autoPlay className="h-8 flex-1 min-w-[180px]" />
+          {onSendGeneratedVoice && (
+            <button
+              type="button"
+              onClick={handleSendVoiceClip}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {t.sendVoiceBtn || 'Send Voice'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setGeneratedAudio(null)}
+            className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Premium Inline Emoji & World Flag Drawer */}
+      {activeDrawer === 'emojis' && isVerified && (
+        <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#1b1635] border border-amber-200/80 dark:border-amber-800/40 shadow-sm space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {EMOJI_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setEmojiCategory(cat.id)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition ${
+                    emojiCategory === cat.id
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'bg-white dark:bg-[#261f47] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {cat.icon} {cat.label}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setActiveDrawer('none')} className="text-slate-400 hover:text-slate-600 shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-7 sm:grid-cols-9 gap-1.5 max-h-48 overflow-y-auto">
+            {filteredEmojis.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleInsertEmoji(item.id)}
+                className="p-1 rounded-xl hover:bg-white dark:hover:bg-[#27204a] flex items-center justify-center transition transform hover:scale-110"
+                title={item.label}
+              >
+                <PremiumEmojiInline item={item} size="md" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Sticker Pack Drawer */}
+      {activeDrawer === 'stickers' && isVerified && (
+        <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#1b1635] border border-[#7560DF]/25 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              {STICKER_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setStickerCategory(cat.id)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition ${
+                    stickerCategory === cat.id
+                      ? 'bg-[#7560DF] text-white'
+                      : 'bg-white dark:bg-[#261f47] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {cat.icon} {cat.label}
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setActiveDrawer('none')} className="text-slate-400 hover:text-slate-600 shrink-0">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-52 overflow-y-auto">
+            {filteredStickers.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => handlePickSticker(st.id)}
+                className="p-1.5 rounded-xl bg-white dark:bg-[#241d42] hover:ring-2 hover:ring-[#7560DF] flex flex-col items-center transition"
+              >
+                <PremiumStickerCard sticker={st} size="sm" />
+                <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 truncate max-w-full mt-0.5">
+                  {st.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 80-Color Text Picker Drawer */}
+      {activeDrawer === 'colors' && showColorPicker && isVerified && (
+        <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#1b1635] border border-fuchsia-200/80 dark:border-fuchsia-800/40 shadow-sm">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-bold text-fuchsia-700 dark:text-fuchsia-300">
+              {t.chooseTextColor50 || 'Choose Post Text Color (80 Solid & Gradient Colors)'}
+            </span>
+            <button type="button" onClick={() => setActiveDrawer('none')} className="text-slate-400 hover:text-slate-600">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-9 sm:grid-cols-11 gap-1.5 max-h-44 overflow-y-auto p-0.5">
+            <button
+              type="button"
+              onClick={() => onSelectTextColor?.('default')}
+              className={`h-7 rounded-lg border text-[10px] font-bold ${
+                selectedTextColor === 'default'
+                  ? 'ring-2 ring-[#7560DF] bg-white dark:bg-[#2b234d] text-slate-900 dark:text-white'
+                  : 'bg-white dark:bg-[#221b3d] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-purple-900/40'
+              }`}
+            >
+              Std
+            </button>
+            {VERIFIED_NAME_COLORS.map((col) => (
+              <button
+                key={col.id}
+                type="button"
+                onClick={() => onSelectTextColor?.(col.id)}
+                title={col.name}
+                className={`h-7 rounded-lg border transition ${
+                  selectedTextColor === col.id
+                    ? 'ring-2 ring-offset-1 ring-[#7560DF] scale-105 border-white'
+                    : 'border-white/40 dark:border-black/30 hover:scale-105'
+                }`}
+                style={{ background: col.swatch }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface MessageVoiceTextActionProps {
+  mode: 'tts' | 'stt';
+  text?: string;
+  audioUrl?: string;
+  onRequireVerified?: () => void;
+  onDarkBubble?: boolean;
+  language?: AppLanguage;
+}
+
+export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
+  mode,
+  text,
+  audioUrl,
+  onRequireVerified,
+  onDarkBubble = false,
+  language = 'en',
+}) => {
+  const { currentUser, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
+  const { language: ctxLanguage } = useLanguage();
+  const effectiveLang = language !== 'en' ? language : ctxLanguage;
+  const isVerified = isUserGoldVerified(currentUser?.uid);
+  const t = TRANSLATIONS[effectiveLang] || TRANSLATIONS.en;
+
+  const [loading, setLoading] = useState(false);
+  const [transcript, setTranscript] = useState('');
+  const [ttsUrl, setTtsUrl] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+
+  if (mode === 'tts' && !stripTokensForSpeech(text)) return null;
+  if (mode === 'stt' && !audioUrl) return null;
+
+  const handleAction = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!isVerified || !currentUser) {
+      setErrorMsg(t.verifiedOnlyFeatureNotice || 'Verified status required');
+      onRequireVerified?.();
+      return;
+    }
+
+    setErrorMsg('');
+    setNeedsRefresh(false);
+    setLoading(true);
+    try {
+      const idToken = await getValidIdToken(true);
+      if (!idToken) {
+        setNeedsRefresh(true);
+        throw new Error('Sign in once to refresh your session.');
+      }
+      if (mode === 'tts') {
+        const res = await synthesizeSpeechWithVerifiedGemini(text || '', idToken);
+        setTtsUrl(res.url);
+      } else if (audioUrl) {
+        const out = await transcribeAudioWithVerifiedGemini(audioUrl, idToken);
+        setTranscript(out || '(No speech detected)');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Action failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="mt-1 space-y-1">
+      <button
+        type="button"
+        onClick={handleAction}
+        disabled={loading}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
+          onDarkBubble
+            ? 'bg-white/15 hover:bg-white/25 text-white'
+            : isVerified
+            ? 'bg-slate-100 dark:bg-[#231d3d] hover:bg-slate-200 dark:hover:bg-[#2d2550] text-slate-700 dark:text-slate-200'
+            : 'bg-slate-100/80 dark:bg-slate-800/60 text-slate-400'
+        }`}
+      >
+        {loading ? (
+          <Loader2 className="w-3 h-3 animate-spin" />
+        ) : mode === 'tts' ? (
+          <Volume2 className="w-3 h-3" />
+        ) : (
+          <FileText className="w-3 h-3" />
+        )}
+        <span>{mode === 'tts' ? t.textToVoiceShort || 'Voice' : t.voiceToTextShort || 'Text'}</span>
+        {!isVerified && <Lock className="w-2.5 h-2.5" />}
+      </button>
+
+      {ttsUrl && (
+        <audio src={ttsUrl} controls autoPlay className="h-7 w-full max-w-[240px] mt-1" />
+      )}
+
+      {transcript && (
+        <p
+          className={`text-xs px-2.5 py-1.5 rounded-xl border ${
+            onDarkBubble
+              ? 'bg-black/20 border-white/20 text-white'
+              : 'bg-slate-50 dark:bg-[#19152f] border-slate-200 dark:border-purple-900/40 text-slate-800 dark:text-slate-100'
+          }`}
+        >
+          {transcript}
+        </p>
+      )}
+
+      {errorMsg && (
+        <div className="flex items-center gap-1.5 text-[10px] text-rose-500 font-medium">
+          <span>{errorMsg}</span>
+          {needsRefresh && (
+            <button
+              type="button"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                promptSessionRefresh();
+              }}
+              className="underline font-bold text-[#7560DF] dark:text-[#B09EFC]"
+            >
+              Sign In
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

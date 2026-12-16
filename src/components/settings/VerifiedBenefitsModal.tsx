@@ -8,6 +8,15 @@ import {
 } from '../../lib/verifiedBenefits';
 import { useBackHandler } from '../../lib/backNavigation';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import {
+  VERIFIED_NAME_COLORS,
+  resolveActiveNameColorStyle,
+} from '../../lib/verifiedNameColors';
+import {
+  deletePersistedVideoMedia,
+  processProfileVideoFile,
+} from '../../lib/mediaCompression';
 import {
   X,
   Lock,
@@ -21,6 +30,11 @@ import {
   AlertCircle,
   CalendarClock,
   Download,
+  Video,
+  Trash2,
+  Mic,
+  Sticker,
+  Zap,
 } from 'lucide-react';
 
 interface VerifiedBenefitsModalProps {
@@ -40,6 +54,7 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
     isUserGoldVerified,
     getUserSubscription,
     updateVerifiedBenefits,
+    promptSessionRefresh,
   } = useAuth();
   const { t } = useLanguage();
 
@@ -65,15 +80,31 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
   const [selectedTheme, setSelectedTheme] = useState<VerifiedProfileThemeId>(
     userProfile?.verifiedProfileTheme || 'royal_gold'
   );
+  const [selectedNameColor, setSelectedNameColor] = useState<string>(
+    userProfile?.verifiedNameColor || 'default'
+  );
+  const [profileVideoUrl, setProfileVideoUrl] = useState<string>(
+    userProfile?.profileVideoUrl || ''
+  );
+  const [profileVideoDuration, setProfileVideoDuration] = useState<number>(
+    Number(userProfile?.profileVideoDuration || 0)
+  );
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [videoProgress, setVideoProgress] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const profileVideoInputRef = React.useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setSearchPriority(userProfile?.verifiedSearchPriority !== false);
     setFeaturedProfile(userProfile?.verifiedFeaturedProfile !== false);
     setSelectedTheme(userProfile?.verifiedProfileTheme || 'royal_gold');
+    setSelectedNameColor(userProfile?.verifiedNameColor || 'default');
+    setProfileVideoUrl(userProfile?.profileVideoUrl || '');
+    setProfileVideoDuration(Number(userProfile?.profileVideoDuration || 0));
     setSaveMessage(null);
     setErrorMsg(null);
   }, [
@@ -81,6 +112,9 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
     userProfile?.verifiedSearchPriority,
     userProfile?.verifiedFeaturedProfile,
     userProfile?.verifiedProfileTheme,
+    userProfile?.verifiedNameColor,
+    userProfile?.profileVideoUrl,
+    userProfile?.profileVideoDuration,
   ]);
 
   if (!isOpen) return null;
@@ -88,6 +122,53 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
   const previewTheme = getVerifiedProfileThemeById(
     isVerifiedActive ? selectedTheme : 'default'
   );
+
+  const handleProfileVideoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isVerifiedActive) return;
+
+    setUploadingVideo(true);
+    setVideoProgress(0);
+    setErrorMsg(null);
+    setSaveMessage(null);
+    try {
+      const prevUrl = profileVideoUrl;
+      const uploaded = await processProfileVideoFile(
+        file,
+        (pct) => setVideoProgress(pct),
+        { fastMode: true }
+      );
+      setProfileVideoUrl(uploaded.url);
+      setProfileVideoDuration(uploaded.duration);
+      await updateVerifiedBenefits({
+        profileVideoUrl: uploaded.url,
+        profileVideoDuration: uploaded.duration,
+      });
+      if (prevUrl && prevUrl !== uploaded.url) {
+        void deletePersistedVideoMedia(prevUrl);
+      }
+      setSaveMessage('30s Profile Video uploaded and saved!');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to upload profile video.');
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+
+  const handleRemoveProfileVideo = async () => {
+    if (!isVerifiedActive || !profileVideoUrl) return;
+    const prevUrl = profileVideoUrl;
+    setProfileVideoUrl('');
+    setProfileVideoDuration(0);
+    try {
+      await updateVerifiedBenefits({ profileVideoUrl: '', profileVideoDuration: 0 });
+      void deletePersistedVideoMedia(prevUrl);
+      setSaveMessage('Profile video removed.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove profile video.');
+    }
+  };
 
   const handleSave = async () => {
     if (!isVerifiedActive) {
@@ -102,6 +183,9 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
         verifiedSearchPriority: searchPriority,
         verifiedFeaturedProfile: featuredProfile,
         verifiedProfileTheme: selectedTheme,
+        verifiedNameColor: selectedNameColor,
+        profileVideoUrl,
+        profileVideoDuration,
       });
       setSaveMessage('Verified Benefits preferences saved and active.');
     } catch (err) {
@@ -136,7 +220,7 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {isVerifiedActive
-                  ? 'Active Verified privileges — configure all 4 benefits below'
+                  ? 'Active Verified privileges — configure your exclusive benefits below'
                   : t('verifiedBenefitsDesc')}
               </p>
             </div>
@@ -395,7 +479,10 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
                     />
                     <div className="pt-4 min-w-0">
                       <div className="flex items-center gap-1">
-                        <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        <p
+                          className="text-xs font-extrabold text-slate-900 dark:text-white truncate"
+                          style={resolveActiveNameColorStyle(selectedNameColor, isVerifiedActive)}
+                        >
                           {userProfile.displayName}
                         </p>
                         {isVerifiedActive && <GoldVerifiedBadge forceShow size="xs" />}
@@ -494,10 +581,195 @@ export const VerifiedBenefitsModal: React.FC<VerifiedBenefitsModalProps> = ({
             </div>
           </div>
 
+          {/* 5. 50 Display Name Colors (Solids & Gradients) */}
+          <div
+            className={`rounded-2xl p-4 border transition-all space-y-3 ${
+              isVerifiedActive
+                ? 'border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]'
+                : 'border-slate-200/70 dark:border-purple-950/40 bg-slate-100/60 dark:bg-[#1a172e]/70 opacity-80'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400 flex items-center justify-center shrink-0">
+                {isVerifiedActive ? <Palette className="w-5 h-5" /> : <Lock className="w-4 h-4" />}
+              </div>
+              <div className="space-y-1 min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    5. {t('nameColorLabel')}
+                  </h4>
+                  {!isVerifiedActive && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                      <Lock className="w-2.5 h-2.5" />
+                      Verified Only
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">{t('nameColorDesc')}</p>
+                {userProfile && (
+                  <div className="pt-1 flex items-center gap-1.5 text-sm font-extrabold">
+                    <span className="text-[11px] font-semibold text-slate-400">Preview:</span>
+                    <StyledUserName
+                      userId={userProfile.userId}
+                      name={userProfile.displayName}
+                      nameColorId={isVerifiedActive ? selectedNameColor : 'default'}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-9 sm:grid-cols-11 gap-1.5 max-h-40 overflow-y-auto p-1">
+              <button
+                type="button"
+                disabled={!isVerifiedActive}
+                onClick={() => isVerifiedActive && setSelectedNameColor('default')}
+                className={`h-7 rounded-lg border text-[10px] font-bold ${
+                  !isVerifiedActive
+                    ? 'cursor-not-allowed bg-slate-200 dark:bg-slate-800 text-slate-400'
+                    : selectedNameColor === 'default'
+                    ? 'ring-2 ring-[#7560DF] bg-white dark:bg-[#16132b] text-slate-900 dark:text-white'
+                    : 'bg-white dark:bg-[#16132b] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-purple-900/40'
+                }`}
+              >
+                Std
+              </button>
+              {VERIFIED_NAME_COLORS.map((col) => (
+                <button
+                  key={col.id}
+                  type="button"
+                  disabled={!isVerifiedActive}
+                  onClick={() => isVerifiedActive && setSelectedNameColor(col.id)}
+                  title={col.name}
+                  className={`h-7 rounded-lg border transition ${
+                    !isVerifiedActive
+                      ? 'cursor-not-allowed opacity-60'
+                      : selectedNameColor === col.id
+                      ? 'ring-2 ring-offset-1 ring-[#7560DF] scale-105 border-white'
+                      : 'border-white/40 dark:border-black/30 hover:scale-105'
+                  }`}
+                  style={{ background: col.swatch }}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* 6. 30-Second Profile Video */}
+          <div
+            className={`rounded-2xl p-4 border transition-all space-y-3 ${
+              isVerifiedActive
+                ? 'border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]'
+                : 'border-slate-200/70 dark:border-purple-950/40 bg-slate-100/60 dark:bg-[#1a172e]/70 opacity-80'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  {isVerifiedActive ? <Video className="w-5 h-5" /> : <Lock className="w-4 h-4" />}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <h4 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                    6. {t('profileVideoLabel')}
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">{t('profileVideoDesc')}</p>
+                </div>
+              </div>
+              {isVerifiedActive && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    ref={profileVideoInputRef}
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={handleProfileVideoSelect}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingVideo}
+                    onClick={() => profileVideoInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {uploadingVideo ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>{videoProgress}%</span>
+                      </>
+                    ) : (
+                      <>
+                        <Video className="w-3.5 h-3.5" />
+                        <span>{t('uploadProfileVideoBtn')}</span>
+                      </>
+                    )}
+                  </button>
+                  {profileVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveProfileVideo}
+                      className="p-1.5 rounded-xl bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
+                      title={t('removeProfileVideoBtn')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            {isVerifiedActive && profileVideoUrl && (
+              <div className="rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-purple-900/40">
+                <video src={profileVideoUrl} controls className="w-full max-h-44 object-contain" />
+              </div>
+            )}
+          </div>
+
+          {/* 7. Premium Post Styling, Emojis, Stickers, Voice↔Text & Turbo Media */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="rounded-2xl p-3 border border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]">
+              <div className="flex items-center gap-2 mb-1">
+                {isVerifiedActive ? <Sticker className="w-4 h-4 text-[#7560DF]" /> : <Lock className="w-4 h-4 text-slate-400" />}
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white">{t('stickersLabel')} & Emojis</span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                80 custom stickers, 120+ animated emojis &amp; 48 world flags, plus 80 post text colors across Feed, Chat, Teams &amp; Comments.
+              </p>
+            </div>
+            <div className="rounded-2xl p-3 border border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]">
+              <div className="flex items-center gap-2 mb-1">
+                {isVerifiedActive ? <Mic className="w-4 h-4 text-sky-500" /> : <Lock className="w-4 h-4 text-slate-400" />}
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white">{t('voiceToText')} / Voice</span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Convert Voice → Text and Text → Voice across Chat, Groups, Teams, Posts & Comments.
+              </p>
+            </div>
+            <div className="rounded-2xl p-3 border border-slate-200 dark:border-purple-900/50 bg-slate-50/70 dark:bg-[#201c38]">
+              <div className="flex items-center gap-2 mb-1">
+                {isVerifiedActive ? <Zap className="w-4 h-4 text-amber-500" /> : <Lock className="w-4 h-4 text-slate-400" />}
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white">{t('fastDownloadBadge')}</span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Turbo parallel media streaming for ultra-fast photo and video downloads & uploads.
+              </p>
+            </div>
+          </div>
+
           {errorMsg && (
-            <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
+            <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              {errorMsg.toLowerCase().includes('session') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    promptSessionRefresh();
+                  }}
+                  className="px-3 py-1 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-[11px] font-bold shrink-0"
+                >
+                  Sign In
+                </button>
+              )}
             </div>
           )}
 

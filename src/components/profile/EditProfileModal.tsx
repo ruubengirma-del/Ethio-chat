@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { compressImage } from '../../lib/mediaCompression';
+import { compressImage, deletePersistedVideoMedia, processProfileVideoFile } from '../../lib/mediaCompression';
 import { evaluatePasswordStrength, validateStrongPassword } from '../../lib/passwordValidation';
 import {
   savePendingEmailChangeFlow,
@@ -9,6 +9,8 @@ import {
   clearPendingEmailChangeFlow,
 } from '../../lib/otpFlowPersistence';
 import { useBackHandler } from '../../lib/backNavigation';
+import { VERIFIED_NAME_COLORS } from '../../lib/verifiedNameColors';
+import { StyledUserName } from '../common/StyledUserName';
 import { 
   X, 
   Camera, 
@@ -25,7 +27,11 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  ShieldCheck
+  ShieldCheck,
+  Palette,
+  Video,
+  Trash2,
+  Crown,
 } from 'lucide-react';
 
 interface EditProfileModalProps {
@@ -42,6 +48,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
     verifyEmailChangeCode,
     requiresFreshGoogleReauth,
     reauthenticateWithGoogle,
+    isUserGoldVerified,
+    updateVerifiedBenefits,
+    promptSessionRefresh,
   } = useAuth();
   const { t } = useLanguage();
   useBackHandler(isOpen, onClose);
@@ -62,8 +71,14 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
   const [isSaving, setIsSaving] = useState(false);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [isCompressingCover, setIsCompressingCover] = useState(false);
+  const [verifiedNameColor, setVerifiedNameColor] = useState<string>(userProfile?.verifiedNameColor || 'default');
+  const [profileVideoUrl, setProfileVideoUrl] = useState<string>(userProfile?.profileVideoUrl || '');
+  const [profileVideoDuration, setProfileVideoDuration] = useState<number>(Number(userProfile?.profileVideoDuration || 0));
+  const [isUploadingProfileVideo, setIsUploadingProfileVideo] = useState(false);
+  const [profileVideoProgress, setProfileVideoProgress] = useState(0);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const profileVideoInputRef = useRef<HTMLInputElement>(null);
 
   // Live username uniqueness status
   const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
@@ -108,6 +123,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
     setBio(userProfile.bio || '');
     setPhotoURL(userProfile.photoURL || '');
     setCoverURL(userProfile.coverURL || '');
+    setVerifiedNameColor(userProfile.verifiedNameColor || 'default');
+    setProfileVideoUrl(userProfile.profileVideoUrl || '');
+    setProfileVideoDuration(Number(userProfile.profileVideoDuration || 0));
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
@@ -448,6 +466,17 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
         currentPassword: currentPassword || undefined,
         newPassword: newPassword || undefined,
       });
+      if (isUserGoldVerified(userProfile.userId)) {
+        const nameColorChanged = verifiedNameColor !== (userProfile.verifiedNameColor || 'default');
+        const videoChanged = profileVideoUrl !== (userProfile.profileVideoUrl || '');
+        if (nameColorChanged || videoChanged) {
+          await updateVerifiedBenefits({
+            verifiedNameColor,
+            profileVideoUrl,
+            profileVideoDuration,
+          });
+        }
+      }
       clearPendingEmailChangeFlow();
       setSuccessMsg('Profile updated successfully!');
       setTimeout(() => {
@@ -533,8 +562,8 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
             />
           </div>
 
-          {/* Change Avatar */}
-          <div className="flex flex-col items-center gap-2">
+          {/* Change Avatar & 30s Profile Intro Video */}
+          <div className="flex flex-col items-center gap-2.5">
             <div className="relative group cursor-pointer" onClick={() => fileInputRef.current?.click()}>
               <img
                 src={photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${userProfile.username}`}
@@ -561,6 +590,98 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
             <span className="text-xs text-slate-500 dark:text-slate-400">
               {isCompressingPhoto ? 'Optimizing photo...' : 'Tap to change profile picture'}
             </span>
+
+            {/* 30-Second Profile Intro Video placed in Profile Picture area */}
+            <input
+              ref={profileVideoInputRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setIsUploadingProfileVideo(true);
+                setProfileVideoProgress(0);
+                setErrorMsg(null);
+                try {
+                  const prevUrl = profileVideoUrl;
+                  const uploaded = await processProfileVideoFile(
+                    file,
+                    (p) => setProfileVideoProgress(p),
+                    { fastMode: true }
+                  );
+                  setProfileVideoUrl(uploaded.url);
+                  setProfileVideoDuration(uploaded.duration);
+                  if (prevUrl && prevUrl !== uploaded.url) {
+                    void deletePersistedVideoMedia(prevUrl);
+                  }
+                } catch (err: any) {
+                  setErrorMsg(err?.message || 'Failed to upload profile video.');
+                } finally {
+                  setIsUploadingProfileVideo(false);
+                }
+              }}
+            />
+
+            {isUserGoldVerified(userProfile.userId) ? (
+              <div className="w-full rounded-2xl bg-slate-50 dark:bg-[#201c38] border border-[#7560DF]/25 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Video className="w-3.5 h-3.5 text-[#7560DF]" />
+                    <span>{t('profileVideoLabel')}</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isUploadingProfileVideo}
+                      onClick={() => profileVideoInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm"
+                    >
+                      {isUploadingProfileVideo ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{profileVideoProgress}%</span>
+                        </>
+                      ) : (
+                        <>
+                          <Video className="w-3 h-3" />
+                          <span>{t('uploadProfileVideoBtn')}</span>
+                        </>
+                      )}
+                    </button>
+                    {profileVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const old = profileVideoUrl;
+                          setProfileVideoUrl('');
+                          setProfileVideoDuration(0);
+                          if (old) void deletePersistedVideoMedia(old);
+                        }}
+                        className="p-1.5 rounded-xl bg-rose-500/15 text-rose-500 hover:bg-rose-500/25"
+                        title={t('removeProfileVideoBtn')}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {profileVideoUrl && (
+                  <video
+                    src={profileVideoUrl}
+                    controls
+                    playsInline
+                    className="w-full max-h-40 rounded-xl bg-black"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-300 text-[11px] font-bold">
+                <Lock className="w-3 h-3" />
+                <span>{t('profileVideoLabel')} · Verified Only</span>
+              </div>
+            )}
           </div>
 
           {/* Display Name */}
@@ -641,6 +762,72 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
               className="w-full px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-[#201c38] border border-slate-200 dark:border-purple-950/60 text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-[#7560DF] resize-none"
             />
           </div>
+
+          {/* Verified-Exclusive Name Color (80 Solids & Gradients) */}
+          {(() => {
+            const isVerified = isUserGoldVerified(userProfile.userId);
+            return (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-50/70 via-slate-50 to-purple-50/70 dark:from-[#211b35] dark:via-[#1b1630] dark:to-[#19152b] border border-amber-300/60 dark:border-amber-600/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                    <Crown className="w-3.5 h-3.5 text-amber-500" />
+                    <span>{t('nameColorLabel')}</span>
+                  </div>
+                  {!isVerified && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                      <Lock className="w-2.5 h-2.5" />
+                      Verified Only
+                    </span>
+                  )}
+                </div>
+
+                {isVerified ? (
+                  <>
+                    <div className="flex items-center gap-2 text-sm font-extrabold">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Preview:</span>
+                      <StyledUserName
+                        userId={userProfile.userId}
+                        name={displayName || userProfile.displayName}
+                        nameColorId={verifiedNameColor}
+                      />
+                    </div>
+                    <div className="grid grid-cols-9 gap-1.5 max-h-36 overflow-y-auto p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setVerifiedNameColor('default')}
+                        className={`h-6 rounded-md border text-[10px] font-bold ${
+                          verifiedNameColor === 'default'
+                            ? 'ring-2 ring-[#7560DF] bg-white dark:bg-[#16132b] text-slate-900 dark:text-white'
+                            : 'bg-white dark:bg-[#16132b] text-slate-500 dark:text-slate-300 border-slate-200 dark:border-purple-900/40'
+                        }`}
+                      >
+                        Std
+                      </button>
+                      {VERIFIED_NAME_COLORS.map((col) => (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => setVerifiedNameColor(col.id)}
+                          title={col.name}
+                          className={`h-6 rounded-md border transition ${
+                            verifiedNameColor === col.id
+                              ? 'ring-2 ring-offset-1 ring-[#7560DF] scale-105 border-white'
+                              : 'border-white/40 hover:scale-105'
+                          }`}
+                          style={{ background: col.swatch }}
+                        />
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>{t('verifiedOnlyFeatureNotice')}</span>
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Change Email with Mandatory Previous/Current Email 6-Digit Code Verification */}
           <div className="space-y-2">
@@ -910,9 +1097,23 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
           )}
 
           {errorMsg && (
-            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-              <span>{errorMsg}</span>
+            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              {errorMsg.toLowerCase().includes('session') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClose();
+                    promptSessionRefresh();
+                  }}
+                  className="px-3 py-1 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-[11px] font-bold shrink-0"
+                >
+                  Sign In
+                </button>
+              )}
             </div>
           )}
 

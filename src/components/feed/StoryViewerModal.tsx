@@ -16,6 +16,8 @@ import {
 } from 'firebase/firestore';
 import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
+import { StyledUserName } from '../common/StyledUserName';
+import { PremiumRichText } from '../common/PremiumRichText';
 import { useBackHandler } from '../../lib/backNavigation';
 import { X, Send, Eye, ChevronLeft, ChevronRight, Trash2, Edit3, Download, Lock } from 'lucide-react';
 
@@ -303,7 +305,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       await saveMediaToDevice(
         story.mediaUrl!,
         `ethio-chat-story-${story.authorUsername}-${story.storyId}.${ext}`,
-        mime
+        mime,
+        { fastMode: isViewerVerified }
       );
       showToast(t('storyDownloadedMsg'));
     } catch {
@@ -358,9 +361,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <p className="text-sm font-bold text-white leading-tight truncate">
-                    {story.authorDisplayName}
-                  </p>
+                  <StyledUserName
+                    userId={story.authorId}
+                    name={story.authorDisplayName}
+                    onColoredSurface
+                    className="text-sm font-bold text-white leading-tight truncate"
+                  />
                   <OnlineStatusPill online={storyAuthorOnline} hidden={hideStoryAuthorOnline} compact />
                   {story.editedAt && <span className="text-[10px] text-white/60">(edited)</span>}
                 </div>
@@ -488,13 +494,15 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 story.bgGradient || 'from-[#7560DF] to-rose-500'
               } flex items-center justify-center p-8 text-center`}
             >
-              <p className="text-white text-xl font-extrabold leading-relaxed">{story.content}</p>
+              <p className="text-white text-xl font-extrabold leading-relaxed">
+                <PremiumRichText text={story.content} onAccentSurface />
+              </p>
             </div>
           )}
 
           {story.mediaType !== 'none' && story.content && (
             <div className="absolute bottom-3 inset-x-4 px-4 py-2 rounded-2xl bg-black/55 backdrop-blur-md text-white text-xs sm:text-sm text-center">
-              {story.content}
+              <PremiumRichText text={story.content} onAccentSurface />
             </div>
           )}
 
@@ -564,9 +572,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <p className="text-sm font-bold text-white truncate">
-                              {v.reactionEmoji ? `${v.reactionEmoji} ${v.viewerDisplayName}` : v.viewerDisplayName}
-                            </p>
+                            {v.reactionEmoji && <span className="text-sm shrink-0">{v.reactionEmoji}</span>}
+                            <StyledUserName
+                              userId={v.viewerId}
+                              name={v.viewerDisplayName}
+                              onColoredSurface
+                              className="text-sm font-bold text-white truncate"
+                            />
                             <OnlineStatusPill online={viewerOnline} hidden={hideViewerOnline} compact />
                           </div>
                           <p className="text-[11px] text-white/60 truncate">@{v.viewerUsername}</p>
