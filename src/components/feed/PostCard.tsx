@@ -91,7 +91,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   useBackHandler(zoomSinglePhotoOpen, () => setZoomSinglePhotoOpen(false));
   useBackHandler(showLikesModal, () => setShowLikesModal(false));
 
-  const isAuthor = currentUser?.uid === post.authorId;
+  const isAuthor = Boolean(currentUser?.uid && currentUser.uid === post.authorId);
   const isFollowingAuthor = followingIds.has(post.authorId);
   const isVideoPost = post.mediaType === 'video' && Boolean(post.mediaUrl);
   const canSeeViews = isVideoPost || isAuthor;
@@ -576,7 +576,18 @@ export const PostCard: React.FC<PostCardProps> = ({
 
         {/* Attached Multi-Photo Grid (2, 3 crisp, or 3 crisp + 4th blurred with remaining/total count) OR Single Photo / Video */}
         {isMultiPhoto ? (
-          <div className="border-t border-b border-slate-100 dark:border-purple-950/30 bg-slate-100 dark:bg-black/30">
+          <div className="relative border-t border-b border-slate-100 dark:border-purple-950/30 bg-slate-100 dark:bg-black/30">
+            {isAuthor && (
+              <div
+                className="absolute top-3 left-3 z-10 px-2.5 py-1 rounded-full bg-black/65 text-white text-[11px] font-bold backdrop-blur-md flex items-center gap-1.5 shadow-md pointer-events-none"
+                title="Photo views (visible only to you)"
+              >
+                <Eye className="w-3.5 h-3.5 text-[#A798F8]" />
+                <span>
+                  {viewsCount.toLocaleString()} {viewsCount === 1 ? 'view' : 'views'}
+                </span>
+              </div>
+            )}
             {totalPhotosCount === 2 ? (
               <div className="grid grid-cols-2 gap-1">
                 {previewPhotos.slice(0, 2).map((src, idx) => (

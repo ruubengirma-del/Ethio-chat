@@ -113,28 +113,51 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       .catch(() => {});
   }, [story?.storyId, story?.authorId, currentUser, userProfile]);
 
-  // Listen to ordered viewers + story-only emoji reactions
+  // Listen to ordered viewers (author only) + current user's own reaction
   useEffect(() => {
     if (!story) return;
-    const q = query(
-      collection(db, 'stories', story.storyId, 'views'),
-      orderBy('viewedAt', 'asc')
-    );
+    if (isOwner) {
+      const q = query(
+        collection(db, 'stories', story.storyId, 'views'),
+        orderBy('viewedAt', 'asc')
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const list: StoryView[] = [];
+          snap.forEach((d) => list.push(d.data() as StoryView));
+          setViewsList(list);
+          if (currentUser) {
+            const mine = list.find((v) => v.viewerId === currentUser.uid);
+            setMyReactionEmoji(mine?.reactionEmoji);
+          }
+        },
+        () => {}
+      );
+      return () => unsub();
+    }
+
+    setViewsList([]);
+    if (!currentUser) {
+      setMyReactionEmoji(undefined);
+      return;
+    }
+
+    const myViewRef = doc(db, 'stories', story.storyId, 'views', currentUser.uid);
     const unsub = onSnapshot(
-      q,
+      myViewRef,
       (snap) => {
-        const list: StoryView[] = [];
-        snap.forEach((d) => list.push(d.data() as StoryView));
-        setViewsList(list);
-        if (currentUser) {
-          const mine = list.find((v) => v.viewerId === currentUser.uid);
-          setMyReactionEmoji(mine?.reactionEmoji);
+        if (snap.exists()) {
+          const data = snap.data() as StoryView;
+          setMyReactionEmoji(data.reactionEmoji);
+        } else {
+          setMyReactionEmoji(undefined);
         }
       },
       () => {}
     );
     return () => unsub();
-  }, [story?.storyId, currentUser]);
+  }, [story?.storyId, isOwner, currentUser]);
 
   if (!story) return null;
 
@@ -318,7 +341,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isOwner ? (
+              {isOwner && (
                 <button
                   type="button"
                   onClick={() => setShowViewersDrawer((prev) => !prev)}
@@ -328,11 +351,6 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   <Eye className="w-3.5 h-3.5" />
                   <span>{viewerTotalCount}</span>
                 </button>
-              ) : (
-                <span className="px-2 py-1 rounded-full bg-white/15 text-white text-[11px] font-semibold flex items-center gap-1">
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>{Math.max(1, viewerTotalCount)}</span>
-                </span>
               )}
 
               {isOwner && (
