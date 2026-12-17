@@ -57,9 +57,47 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+const STT_LANG_STORAGE_KEY = 'ethiochat_stt_lang';
+const STT_LANG_EVENT = 'ethiochat:stt-lang';
+
+export const SPEECH_LANGUAGE_OPTIONS: Array<{ code: string; label: string }> = [
+  { code: 'auto', label: 'Auto (All)' },
+  { code: 'om', label: 'Afaan Oromo' },
+  { code: 'am', label: 'አማርኛ' },
+  { code: 'en', label: 'English' },
+  { code: 'ar', label: 'العربية' },
+  { code: 'so', label: 'Soomaali' },
+  { code: 'ti', label: 'ትግርኛ' },
+  { code: 'sw', label: 'Kiswahili' },
+  { code: 'fr', label: 'Français' },
+  { code: 'es', label: 'Español' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'tr', label: 'Türkçe' },
+  { code: 'hi', label: 'हिंदी' },
+  { code: 'zh', label: '中文' },
+];
+
+function readStoredSpeechLang(): string {
+  try {
+    return localStorage.getItem(STT_LANG_STORAGE_KEY) || 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function saveStoredSpeechLang(lang: string) {
+  try {
+    localStorage.setItem(STT_LANG_STORAGE_KEY, lang);
+    window.dispatchEvent(new CustomEvent(STT_LANG_EVENT, { detail: lang }));
+  } catch {
+    // ignore storage failures
+  }
+}
+
 export async function transcribeAudioWithVerifiedGemini(
   source: Blob | string,
-  idToken: string
+  idToken: string,
+  speechLanguage = 'auto'
 ): Promise<string> {
   let blob: Blob;
   if (typeof source === 'string') {
@@ -79,7 +117,7 @@ export async function transcribeAudioWithVerifiedGemini(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({ audioBase64, mimeType }),
+    body: JSON.stringify({ audioBase64, mimeType, speechLanguage }),
   });
 
   const data = await res.json().catch(() => ({}));
@@ -187,13 +225,25 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
   const [generatedAudio, setGeneratedAudio] = useState<{ blob: Blob; url: string; sourceText: string } | null>(null);
   const [toolError, setToolError] = useState('');
   const [needsSessionRefresh, setNeedsSessionRefresh] = useState(false);
+  const [speechLanguage, setSpeechLanguage] = useState<string>(readStoredSpeechLang);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const speechLangRef = useRef<string>(speechLanguage);
 
   useEffect(() => {
+    speechLangRef.current = speechLanguage;
+  }, [speechLanguage]);
+
+  useEffect(() => {
+    const onLangChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<string>).detail;
+      if (typeof next === 'string') setSpeechLanguage(next);
+    };
+    window.addEventListener(STT_LANG_EVENT, onLangChanged);
     return () => {
+      window.removeEventListener(STT_LANG_EVENT, onLangChanged);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((tr) => tr.stop());
       }
@@ -310,7 +360,11 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
             setNeedsSessionRefresh(true);
             throw new Error('Please sign in once to refresh your session for Voice → Text.');
           }
-          const transcript = await transcribeAudioWithVerifiedGemini(audioBlob, idToken);
+          const transcript = await transcribeAudioWithVerifiedGemini(
+            audioBlob,
+            idToken,
+            speechLangRef.current
+          );
           if (transcript) {
             const el = inputRef?.current || null;
             const prefix = text && !text.endsWith(' ') && !text.endsWith('\n') ? ' ' : '';
@@ -427,30 +481,52 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
           {!isVerified && <Lock className="w-3 h-3" />}
         </button>
 
-        {/* Voice -> Text */}
-        <button
-          type="button"
-          onClick={handleVoiceToTextToggle}
-          disabled={isTranscribing}
-          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
-            isDictating
-              ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
-              : isVerified
-              ? 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/50 hover:bg-sky-100'
-              : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
-          }`}
-          title={t.voiceToText || 'Voice → Text'}
-        >
-          {isTranscribing ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : isDictating ? (
-            <Square className="w-3.5 h-3.5 fill-current" />
-          ) : (
-            <Mic className="w-3.5 h-3.5" />
+        {/* Voice -> Text + Language Selector */}
+        <div className="inline-flex items-center">
+          <button
+            type="button"
+            onClick={handleVoiceToTextToggle}
+            disabled={isTranscribing}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 font-bold border transition ${
+              isVerified ? 'rounded-l-xl border-r-0' : 'rounded-xl'
+            } ${
+              isDictating
+                ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                : isVerified
+                ? 'bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/50 hover:bg-sky-100'
+                : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
+            }`}
+            title={t.voiceToText || 'Voice → Text'}
+          >
+            {isTranscribing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : isDictating ? (
+              <Square className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
+            <span>{isDictating ? t.stopBtn || 'Stop' : isTranscribing ? '...' : t.voiceToTextShort || 'Voice→Text'}</span>
+            {!isVerified && <Lock className="w-3 h-3" />}
+          </button>
+          {isVerified && (
+            <select
+              value={speechLanguage}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSpeechLanguage(next);
+                saveStoredSpeechLang(next);
+              }}
+              aria-label="Speech recognition language"
+              className="px-1.5 py-1.5 rounded-r-xl font-semibold border border-sky-200 dark:border-sky-800/50 bg-sky-50/90 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 focus:outline-none cursor-pointer max-w-[92px] truncate"
+            >
+              {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code} className="bg-white dark:bg-[#19152f] text-slate-900 dark:text-slate-100">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           )}
-          <span>{isDictating ? t.stopBtn || 'Stop' : isTranscribing ? '...' : t.voiceToTextShort || 'Voice→Text'}</span>
-          {!isVerified && <Lock className="w-3 h-3" />}
-        </button>
+        </div>
 
         {/* Text -> Voice */}
         <button
@@ -694,6 +770,16 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
   const [ttsUrl, setTtsUrl] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [speechLanguage, setSpeechLanguage] = useState<string>(readStoredSpeechLang);
+
+  useEffect(() => {
+    const onLangChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<string>).detail;
+      if (typeof next === 'string') setSpeechLanguage(next);
+    };
+    window.addEventListener(STT_LANG_EVENT, onLangChanged);
+    return () => window.removeEventListener(STT_LANG_EVENT, onLangChanged);
+  }, []);
 
   if (mode === 'tts' && !stripTokensForSpeech(text)) return null;
   if (mode === 'stt' && !audioUrl) return null;
@@ -719,7 +805,7 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         const res = await synthesizeSpeechWithVerifiedGemini(text || '', idToken);
         setTtsUrl(res.url);
       } else if (audioUrl) {
-        const out = await transcribeAudioWithVerifiedGemini(audioUrl, idToken);
+        const out = await transcribeAudioWithVerifiedGemini(audioUrl, idToken, speechLanguage);
         setTranscript(out || '(No speech detected)');
       }
     } catch (err: any) {
@@ -734,28 +820,55 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
 
   return (
     <div className="mt-1 space-y-1">
-      <button
-        type="button"
-        onClick={handleAction}
-        disabled={loading}
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-          onDarkBubble
-            ? 'bg-white/15 hover:bg-white/25 text-white'
-            : isVerified
-            ? 'bg-slate-100 dark:bg-[#231d3d] hover:bg-slate-200 dark:hover:bg-[#2d2550] text-slate-700 dark:text-slate-200'
-            : 'bg-slate-100/80 dark:bg-slate-800/60 text-slate-400'
-        }`}
-      >
-        {loading ? (
-          <Loader2 className="w-3 h-3 animate-spin" />
-        ) : mode === 'tts' ? (
-          <Volume2 className="w-3 h-3" />
-        ) : (
-          <FileText className="w-3 h-3" />
+      <div className="inline-flex items-center gap-1">
+        <button
+          type="button"
+          onClick={handleAction}
+          disabled={loading}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
+            onDarkBubble
+              ? 'bg-white/15 hover:bg-white/25 text-white'
+              : isVerified
+              ? 'bg-slate-100 dark:bg-[#231d3d] hover:bg-slate-200 dark:hover:bg-[#2d2550] text-slate-700 dark:text-slate-200'
+              : 'bg-slate-100/80 dark:bg-slate-800/60 text-slate-400'
+          }`}
+        >
+          {loading ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : mode === 'tts' ? (
+            <Volume2 className="w-3 h-3" />
+          ) : (
+            <FileText className="w-3 h-3" />
+          )}
+          <span>{mode === 'tts' ? t.textToVoiceShort || 'Voice' : t.voiceToTextShort || 'Text'}</span>
+          {!isVerified && <Lock className="w-2.5 h-2.5" />}
+        </button>
+
+        {mode === 'stt' && isVerified && (
+          <select
+            value={speechLanguage}
+            onClick={(ev) => ev.stopPropagation()}
+            onChange={(ev) => {
+              ev.stopPropagation();
+              const next = ev.target.value;
+              setSpeechLanguage(next);
+              saveStoredSpeechLang(next);
+            }}
+            aria-label="Voice message language"
+            className={`px-1 py-0.5 rounded-lg text-[10px] font-semibold focus:outline-none cursor-pointer max-w-[78px] truncate ${
+              onDarkBubble
+                ? 'bg-white/15 text-white'
+                : 'bg-slate-100 dark:bg-[#231d3d] text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code} className="bg-white dark:bg-[#19152f] text-slate-900 dark:text-slate-100">
+                {opt.label}
+              </option>
+            ))}
+          </select>
         )}
-        <span>{mode === 'tts' ? t.textToVoiceShort || 'Voice' : t.voiceToTextShort || 'Text'}</span>
-        {!isVerified && <Lock className="w-2.5 h-2.5" />}
-      </button>
+      </div>
 
       {ttsUrl && (
         <audio src={ttsUrl} controls autoPlay className="h-7 w-full max-w-[240px] mt-1" />

@@ -54,7 +54,10 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     unfollowUser,
     refreshDirectory,
     isUserGoldVerified,
+    isOwner,
+    isAdmin,
   } = useAuth();
+  const canSeeTotalUsersCount = isOwner || isAdmin;
   const { t } = useLanguage();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -437,7 +440,8 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-[#7560DF]" />
             <h2 className="font-extrabold text-base text-slate-900 dark:text-white">
-              {t('allUsersTitle')} ({sortedAllUsers.length})
+              {t('allUsersTitle')}
+              {canSeeTotalUsersCount ? ` (${sortedAllUsers.length})` : ''}
             </h2>
           </div>
           <span className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] flex items-center gap-1">
@@ -475,7 +479,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                 : 'bg-slate-100 dark:bg-[#201c38] text-slate-600 dark:text-slate-300'
             }`}
           >
-            All ({allTabUsers.length})
+            All{canSeeTotalUsersCount ? ` (${allTabUsers.length})` : ''}
           </button>
 
           <button

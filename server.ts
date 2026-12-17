@@ -2916,7 +2916,50 @@ app.post('/api/verified-benefits/settings', async (req, res) => {
   }
 });
 
-// Verified-only Speech-to-Text (Voice -> Text) powered by Gemini Audio v1beta
+const STT_LANGUAGE_DESCRIPTORS: Record<string, string> = {
+  om: 'Afaan Oromo using standard Oromo Qubee (Latin) alphabet (never Amharic/Ge\'ez script)',
+  am: 'Amharic using standard Amharic Ge\'ez (Fidel) script',
+  ti: 'Tigrinya using standard Ge\'ez (Fidel) script',
+  so: 'Somali (Af-Soomaali) using standard Somali Latin script',
+  en: 'English using standard English Latin script',
+  ar: 'Arabic using standard Arabic script',
+  sw: 'Kiswahili using standard Latin script',
+  fr: 'French using standard French Latin script',
+  es: 'Spanish using standard Spanish Latin script',
+  de: 'German using standard German Latin script',
+  pt: 'Portuguese using standard Portuguese Latin script',
+  tr: 'Turkish using standard Turkish Latin script',
+  hi: 'Hindi using standard Devanagari script',
+  zh: 'Chinese using standard Chinese characters',
+  it: 'Italian using standard Italian Latin script',
+  ja: 'Japanese using standard Japanese script',
+  ko: 'Korean using standard Korean Hangul script',
+  ru: 'Russian using standard Cyrillic script',
+};
+
+function cleanTranscribedOutput(raw: string): string {
+  let text = String(raw || '').trim();
+  if (!text) return '';
+  if (
+    (text.startsWith('"') && text.endsWith('"') && text.length > 2) ||
+    (text.startsWith("'") && text.endsWith("'") && text.length > 2)
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  const normalized = text.toUpperCase();
+  if (
+    normalized === 'NO_SPEECH' ||
+    normalized === '[NO SPEECH]' ||
+    normalized === '(NO SPEECH)' ||
+    normalized === '[INAUDIBLE]' ||
+    normalized === '(SILENCE)'
+  ) {
+    return '';
+  }
+  return text;
+}
+
+// Verified-only Speech-to-Text (Voice -> Text) supporting all languages in their native scripts
 app.post('/api/ai/transcribe', async (req, res) => {
   const authCheck = await requireActiveVerifiedCaller(req);
   if (!authCheck.ok) {
@@ -2925,7 +2968,8 @@ app.post('/api/ai/transcribe', async (req, res) => {
   }
 
   const audioAi = getAudioAiClient();
-  if (!audioAi) {
+  const ai = getAiClient();
+  if (!audioAi && !ai) {
     res.status(503).json({ error: 'Voice transcription AI key is not configured.' });
     return;
   }
@@ -2936,6 +2980,13 @@ app.post('/api/ai/transcribe', async (req, res) => {
       typeof req.body?.mimeType === 'string' && req.body.mimeType.startsWith('audio/')
         ? req.body.mimeType.split(';')[0]
         : 'audio/webm';
+    const rawLang =
+      typeof req.body?.speechLanguage === 'string' ? req.body.speechLanguage.trim().toLowerCase() : 'auto';
+    const speechLanguage = rawLang && rawLang !== 'auto' ? rawLang : 'auto';
+    const explicitLangDesc =
+      speechLanguage !== 'auto'
+        ? STT_LANGUAGE_DESCRIPTORS[speechLanguage] || `${speechLanguage} in its standard native writing script`
+        : '';
 
     const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',').pop() || '' : rawBase64;
     if (!cleanBase64 || cleanBase64.length < 32) {
@@ -2943,43 +2994,97 @@ app.post('/api/ai/transcribe', async (req, res) => {
       return;
     }
 
-    let interaction: any = null;
-    let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        interaction = await (audioAi as any).interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [
-            { type: 'audio', data: cleanBase64, mime_type: mimeType },
-            {
-              type: 'text',
-              text: 'Transcribe this audio accurately in its original language (such as Afaan Oromo, Amharic, English, Arabic, or any spoken language). Return only the spoken words without extra commentary.',
-            },
-          ],
-          store: false,
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (attempt < 2 && isRetryableOverload(err)) {
-          await sleep(450 * (attempt + 1));
-          continue;
+    const extractInteractionText = (interaction: any): string => {
+      const fallbackText = Array.isArray(interaction?.outputs)
+        ? interaction.outputs
+            .filter((part: any) => part?.type === 'text' && typeof part?.text === 'string')
+            .map((part: any) => part.text)
+            .join(' ')
+        : '';
+      return cleanTranscribedOutput(String(interaction?.output_text || fallbackText || ''));
+    };
+
+    // Pass 1: High-recall acoustic transcription via gemini-3.5-transcribe
+    let draftText = '';
+    if (audioAi) {
+      const pass1Prompt = explicitLangDesc
+        ? `Listen carefully to the audio and transcribe the exact spoken words verbatim in ${explicitLangDesc}. Do not translate into any other language. Return only the spoken words.`
+        : 'Transcribe this audio verbatim in the exact language spoken by the speaker, using that language\'s standard native writing script. Do not translate. Return only the spoken words.';
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const interaction = await (audioAi as any).interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              { type: 'audio', data: cleanBase64, mime_type: mimeType },
+              { type: 'text', text: pass1Prompt },
+            ],
+            store: false,
+          });
+          draftText = extractInteractionText(interaction);
+          break;
+        } catch (err) {
+          if (attempt === 0 && isRetryableOverload(err)) {
+            await sleep(400);
+            continue;
+          }
+          console.warn('Pass 1 STT fallback to multimodal model:', extractStatusAndMessage(err).message);
+          break;
         }
-        throw err;
       }
     }
 
-    if (!interaction && lastErr) {
-      throw lastErr;
+    // Pass 2: Audio-verified language detection & native script normalization
+    // Prevents non-Amharic speech (like Afaan Oromo or Somali) from being written in Amharic Ge'ez script.
+    let finalText = '';
+    let lastMultimodalErr: unknown = null;
+    if (ai) {
+      const pass2Prompt = explicitLangDesc
+        ? `Listen carefully to the audio.${draftText ? ` An initial speech-to-text draft produced: "${draftText}".` : ''}
+The speaker is speaking ${explicitLangDesc}.
+Transcribe the exact spoken words verbatim in that language and its standard native script. Fix any wrong writing script, phonetic distortion, or misheard words based on what you actually hear in the audio. Do NOT translate into another language.
+If there is no intelligible speech in the audio, respond with NO_SPEECH. Return ONLY the clean spoken text with no quotes or explanation.`
+        : `Listen carefully to the audio.${draftText ? ` An initial speech-to-text draft produced: "${draftText}".` : ''}
+Important rule: Initial speech recognizers sometimes write non-Amharic speech (such as Afaan Oromo, Somali, Sidama, English, Arabic, etc.) phonetically in Amharic Ge'ez script, or mix scripts.
+Listen directly to the spoken audio yourself:
+1. Identify the exact language actually spoken by the speaker (any language worldwide, such as Afaan Oromo, Amharic, English, Arabic, Somali, Tigrinya, Swahili, French, Spanish, Hindi, Chinese, etc.).
+2. Transcribe the exact spoken words verbatim in THAT spoken language using its standard native writing system (for example: Qubee Latin script for Afaan Oromo, Ge'ez Fidel for Amharic or Tigrinya, Arabic script for Arabic, standard Latin alphabet for English/Somali/French/Swahili/etc.).
+3. If the draft used the wrong language or wrong script (for example, Ge'ez letters for Afaan Oromo speech), rewrite it accurately in the true spoken language and native script. Never translate to a different language.
+4. If there is no intelligible speech in the audio, respond with NO_SPEECH. Return ONLY the clean verbatim spoken text with no quotes or commentary.`;
+
+      for (const model of ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']) {
+        let succeeded = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const interaction = await (ai as any).interactions.create({
+              model,
+              input: [
+                { type: 'audio', data: cleanBase64, mime_type: mimeType },
+                { type: 'text', text: pass2Prompt },
+              ],
+              store: false,
+            });
+            finalText = extractInteractionText(interaction);
+            succeeded = true;
+            break;
+          } catch (err) {
+            lastMultimodalErr = err;
+            if (attempt === 0 && isRetryableOverload(err)) {
+              await sleep(400);
+              continue;
+            }
+            break;
+          }
+        }
+        if (succeeded) break;
+      }
     }
 
-    const fallbackText = Array.isArray(interaction?.outputs)
-      ? interaction.outputs
-          .filter((part: any) => part?.type === 'text' && typeof part?.text === 'string')
-          .map((part: any) => part.text)
-          .join(' ')
-      : '';
-    const text = String(interaction?.output_text || fallbackText || '').trim();
+    const text = finalText || draftText;
+    if (!text && !finalText && lastMultimodalErr && !draftText) {
+      throw lastMultimodalErr;
+    }
+
     res.json({ ok: true, text });
   } catch (err) {
     console.error('Verified STT error:', err);
