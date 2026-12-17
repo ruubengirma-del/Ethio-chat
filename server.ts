@@ -2325,6 +2325,9 @@ function readRestNumber(fields: Record<string, any>, key: string): number {
   if (!f) return 0;
   if (f.integerValue !== undefined) return Number(f.integerValue);
   if (f.doubleValue !== undefined) return Number(f.doubleValue);
+  if (f.stringValue !== undefined && /^\d+(?:\.\d+)?$/.test(String(f.stringValue).trim())) {
+    return Number(f.stringValue);
+  }
   return 0;
 }
 
@@ -2677,6 +2680,133 @@ const ALLOWED_VERIFIED_NAME_COLOR_IDS = new Set([
   ...Array.from({ length: 80 }, (_, i) => `nc_${String(i + 1).padStart(2, '0')}`),
 ]);
 
+function parseSubscriptionValidity(fields: Record<string, any>): {
+  active: boolean;
+  expiredOrInactive: boolean;
+} {
+  const status = readRestString(fields, 'status').toLowerCase();
+  const premiumStatus = readRestString(fields, 'premiumStatus').toLowerCase();
+  const expiresAtIso =
+    readRestString(fields, 'premiumExpiryDate') || readRestString(fields, 'expiresAt');
+  const expiresAtMs =
+    readRestNumber(fields, 'expiresAtMs') ||
+    (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
+
+  const isStatusActive = status === 'active' && (!premiumStatus || premiumStatus === 'active');
+  const active = isStatusActive && Boolean(expiresAtMs) && expiresAtMs > Date.now();
+  return {
+    active,
+    expiredOrInactive: !active,
+  };
+}
+
+async function fetchSubscriptionFieldsForVerifiedUid(
+  uid: string,
+  idToken?: string
+): Promise<Record<string, any> | null> {
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}`;
+  const keySuffix = firebaseApiKey ? `?key=${firebaseApiKey}` : '';
+
+  // 1. Direct lookup with caller's verified Firebase ID token
+  if (idToken) {
+    try {
+      const resp = await fetch(`${baseDocUrl}${keySuffix}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as { fields?: Record<string, any> };
+        if (json?.fields) return json.fields;
+      } else if (resp.status !== 404) {
+        const errSnippet = await resp.text().catch(() => '');
+        console.warn(
+          `[VerifiedCheck] Bearer GET subscriptions/${uid} returned HTTP ${resp.status}:`,
+          errSnippet.slice(0, 200)
+        );
+      }
+    } catch (err) {
+      console.warn('[VerifiedCheck] Bearer GET error:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  // 2. Fallback direct lookup using project Web API key (safe after verifyIdToken verified uid; subscriptions writes are Owner/Admin only)
+  try {
+    const publicResp = await fetch(`${baseDocUrl}${keySuffix}`);
+    if (publicResp.ok) {
+      const json = (await publicResp.json()) as { fields?: Record<string, any> };
+      if (json?.fields) return json.fields;
+    }
+  } catch {
+    // continue to structuredQuery fallback
+  }
+
+  // 3. Fallback structuredQuery by userId field (matches client subscriptionsMap keyed by sub.userId)
+  try {
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents:runQuery${keySuffix}`;
+    const qResp = await fetch(queryUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'subscriptions' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'userId' },
+              op: 'EQUAL',
+              value: { stringValue: uid },
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (qResp.ok) {
+      const rows = (await qResp.json()) as Array<{ document?: { fields?: Record<string, any> } }>;
+      const docs = (Array.isArray(rows) ? rows : [])
+        .map((r) => r.document?.fields)
+        .filter((f): f is Record<string, any> => Boolean(f));
+      if (docs.length > 0) {
+        const activeMatch = docs.find((f) => parseSubscriptionValidity(f).active);
+        return activeMatch || docs[0];
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+async function checkActiveVerifiedSubscriptionForUid(
+  uid: string,
+  idToken: string,
+  messages?: { required?: string; expired?: string }
+): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
+  const subFields = await fetchSubscriptionFieldsForVerifiedUid(uid, idToken);
+  if (!subFields) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+      error:
+        messages?.required || 'An active Verified subscription is required to use this feature.',
+    };
+  }
+
+  const validity = parseSubscriptionValidity(subFields);
+  if (!validity.active) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+      error:
+        messages?.expired ||
+        'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
+    };
+  }
+
+  return { ok: true };
+}
+
 async function requireActiveVerifiedCaller(
   req: express.Request
 ): Promise<
@@ -2688,37 +2818,9 @@ async function requireActiveVerifiedCaller(
     return { ok: false, status: verified.status, error: verified.error };
   }
 
-  const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(verified.uid)}`;
-  const subResp = await fetch(subUrl, {
-    headers: { Authorization: `Bearer ${verified.idToken}` },
-  });
-
-  if (!subResp.ok) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
-      error: 'An active Verified subscription is required to use this feature.',
-    };
-  }
-
-  const subJson = (await subResp.json()) as { fields?: Record<string, any> };
-  const subFields = subJson.fields || {};
-  const status = readRestString(subFields, 'status').toLowerCase();
-  const expiresAtIso =
-    readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
-  const expiresAtMs =
-    readRestNumber(subFields, 'expiresAtMs') ||
-    (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
-
-  if (status !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
-      error:
-        'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
-    };
+  const subCheck = await checkActiveVerifiedSubscriptionForUid(verified.uid, verified.idToken);
+  if (!subCheck.ok) {
+    return subCheck;
   }
 
   return { ok: true, uid: verified.uid, email: verified.email, idToken: verified.idToken };
@@ -2971,29 +3073,14 @@ app.get('/api/blocks/incoming', async (req, res) => {
     const uid = verified.uid;
 
     // Enforce active Verified subscription before returning who blocked the caller
-    const subUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}`;
-    const subResp = await fetch(subUrl, {
-      headers: { Authorization: `Bearer ${verified.idToken}` },
+    const subCheck = await checkActiveVerifiedSubscriptionForUid(uid, verified.idToken, {
+      required: 'An active Verified subscription is required to view who blocked you.',
+      expired: 'Your Verified subscription has expired. Renew to view who blocked you.',
     });
-    if (!subResp.ok) {
-      res.status(403).json({
-        error: 'An active Verified subscription is required to view who blocked you.',
-        code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
-      });
-      return;
-    }
-    const subJson = (await subResp.json()) as { fields?: Record<string, any> };
-    const subFields = subJson.fields || {};
-    const subStatus = readRestString(subFields, 'status').toLowerCase();
-    const expiresAtIso =
-      readRestString(subFields, 'premiumExpiryDate') || readRestString(subFields, 'expiresAt');
-    const expiresAtMs =
-      readRestNumber(subFields, 'expiresAtMs') ||
-      (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
-    if (subStatus !== 'active' || !expiresAtMs || expiresAtMs <= Date.now()) {
-      res.status(403).json({
-        error: 'Your Verified subscription has expired. Renew to view who blocked you.',
-        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+    if (!subCheck.ok) {
+      res.status(subCheck.status).json({
+        error: subCheck.error,
+        code: subCheck.code,
       });
       return;
     }

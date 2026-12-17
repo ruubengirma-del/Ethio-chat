@@ -84,7 +84,13 @@ export async function transcribeAudioWithVerifiedGemini(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || 'Voice to text failed.');
+    const err = new Error(data?.error || 'Voice to text failed.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
   }
   return String(data?.text || '').trim();
 }
@@ -115,7 +121,13 @@ export async function synthesizeSpeechWithVerifiedGemini(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.audioBase64) {
-    throw new Error(data?.error || 'Text to voice failed.');
+    const err = new Error(data?.error || 'Text to voice failed.') as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
   }
 
   const blob = base64ToBlob(String(data.audioBase64), String(data.mimeType || 'audio/wav'));
@@ -287,7 +299,10 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
         stream.getTracks().forEach((tr) => tr.stop());
         streamRef.current = null;
         const audioBlob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        if (audioBlob.size < 200) return;
+        if (audioBlob.size < 200) {
+          setToolError('No audio captured. Speak clearly and try again.');
+          return;
+        }
         setIsTranscribing(true);
         try {
           const idToken = await getValidIdToken(true);
@@ -313,13 +328,16 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
             setToolError('No speech detected. Please speak clearly and try again.');
           }
         } catch (err: any) {
+          if (err?.status === 401) {
+            setNeedsSessionRefresh(true);
+          }
           setToolError(err?.message || 'Could not convert voice to text.');
         } finally {
           setIsTranscribing(false);
         }
       };
 
-      recorder.start();
+      recorder.start(250);
       setIsDictating(true);
     } catch {
       setToolError('Microphone permission required for Voice to Text.');
@@ -348,6 +366,9 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
       const result = await synthesizeSpeechWithVerifiedGemini(text, idToken);
       setGeneratedAudio({ blob: result.blob, url: result.url, sourceText: text });
     } catch (err: any) {
+      if (err?.status === 401) {
+        setNeedsSessionRefresh(true);
+      }
       setToolError(err?.message || 'Text to voice conversion failed.');
     } finally {
       setIsSynthesizing(false);
@@ -702,6 +723,9 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         setTranscript(out || '(No speech detected)');
       }
     } catch (err: any) {
+      if (err?.status === 401) {
+        setNeedsRefresh(true);
+      }
       setErrorMsg(err?.message || 'Action failed');
     } finally {
       setLoading(false);
