@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { AppNotification, AudienceVisibility, NotificationType, Post, UserProfile } from '../types';
 
+export const NON_VERIFIED_POST_MAX_CHARS = 3000;
 export const NON_VERIFIED_POST_MAX_WORDS = 3000;
 
 export function countWords(text: string): number {

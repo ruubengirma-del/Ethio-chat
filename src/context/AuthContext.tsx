@@ -2102,7 +2102,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await Promise.all(nSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
     } catch {}
 
-    // 3. Release email lock + username lock and delete main user profile document
+    // 3. Record deleted account entry for Owner/Admin registry, release locks, and delete main profile
+    try {
+      const deletedDisplayName = (
+        userProfile?.displayName ||
+        currentUser.displayName ||
+        userProfile?.username ||
+        'Deleted User'
+      )
+        .trim()
+        .slice(0, 100) || 'Deleted User';
+      const deletedUsername = (userProfile?.username || 'user').trim().slice(0, 50) || 'user';
+      await setDoc(doc(db, 'deletedAccounts', uid), {
+        userId: uid,
+        username: deletedUsername,
+        displayName: deletedDisplayName,
+        ...(userEmail ? { email: userEmail.slice(0, 200) } : {}),
+        ...(userProfile?.photoURL && userProfile.photoURL.length <= 500000
+          ? { photoURL: userProfile.photoURL }
+          : {}),
+        deletedAt: new Date().toISOString(),
+      }).catch(() => {});
+    } catch {}
+
     if (userEmail) {
       await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(userEmail))).catch(() => {});
     }

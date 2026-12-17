@@ -48,6 +48,7 @@ import { PWAInstallButton } from '../common/PWAInstallButton';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { StyledUserName } from '../common/StyledUserName';
 import { getStoredCallSpeakerBoost, setStoredCallSpeakerBoost } from '../../lib/callAudioBoost';
+import { TotalRegistrationModal } from './TotalRegistrationModal';
 
 interface SettingsViewProps {
   onNavigateToProfile: () => void;
@@ -59,7 +60,6 @@ interface SettingsViewProps {
   onOpenRubGPT: () => void;
   onOpenBlocked: () => void;
   onOpenDevices: () => void;
-  onOpenTwoStep: () => void;
   onOpenAppLock: () => void;
   onOpenChatWallpaper: () => void;
   onOpenFontSize: () => void;
@@ -79,7 +79,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenRubGPT,
   onOpenBlocked,
   onOpenDevices,
-  onOpenTwoStep,
   onOpenAppLock,
   onOpenChatWallpaper,
   onOpenFontSize,
@@ -116,6 +115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [sendingSupport, setSendingSupport] = useState(false);
   const [supportSent, setSupportSent] = useState(false);
   const [supportError, setSupportError] = useState<string | null>(null);
+  const [showRegistrationModal, setShowRegistrationModal] = useState(false);
 
   const canSeeSupportEmail = isOwner || isAdmin;
   const totalAccountsCount = allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId)).length;
@@ -125,7 +125,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const readReceiptsOn = userProfile?.readReceiptsEnabled !== false;
   const reactionsOn = userProfile?.messageReactionsEnabled !== false;
-  const autoDownloadOn = userProfile?.autoDownloadMedia !== false;
   const speakerBoostOn = getStoredCallSpeakerBoost(userProfile?.callSpeakerBoost);
   const fontSizeLabel =
     userProfile?.chatFontSize === 'small'
@@ -511,38 +510,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          {/* Two-Step Verification */}
-          <div
-            onClick={onOpenTwoStep}
-            className="px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50 dark:hover:bg-purple-950/20 transition-colors group"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-emerald-500 transition-colors truncate">
-                    {t('twoStepVerification')}
-                  </h4>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                      userProfile?.twoStepEnabled
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-slate-100 dark:bg-[#201c38] text-slate-500'
-                    }`}
-                  >
-                    {userProfile?.twoStepEnabled ? 'ON' : 'OFF'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {t('twoStepDesc')}
-                </p>
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-          </div>
-
           {/* App Lock */}
           <div
             onClick={onOpenAppLock}
@@ -683,37 +650,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span
                 className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                   reactionsOn ? 'translate-x-6' : 'translate-x-0'
-                }`}
-              />
-            </button>
-          </div>
-
-          {/* Auto Download Media Toggle */}
-          <div className="px-5 py-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-cyan-500/15 text-cyan-500 flex items-center justify-center shrink-0">
-                <Download className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                  {t('autoDownloadMedia')}
-                </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {t('autoDownloadMediaDesc')}
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => updateUserProfileData({ autoDownloadMedia: !autoDownloadOn })}
-              className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                autoDownloadOn ? 'bg-[#7560DF]' : 'bg-slate-200 dark:bg-slate-700'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                  autoDownloadOn ? 'translate-x-6' : 'translate-x-0'
                 }`}
               />
             </button>
@@ -953,9 +889,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
+              <ChevronRight className="w-4 h-4 text-slate-400" />
+            </div>
+          )}
+
+          {(isOwner || isAdmin) && (
+            <div
+              onClick={() => setShowRegistrationModal(true)}
+              className="px-5 py-4 flex items-center justify-between gap-4 cursor-pointer hover:bg-[#7560DF]/8 dark:hover:bg-[#7560DF]/15 transition-colors group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#7560DF]/15 flex items-center justify-center text-[#7560DF] shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-[#7560DF] dark:group-hover:text-[#B09EFC] transition-colors truncate">
+                    Total Registration Account
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    View all accounts (A–Z) &amp; deleted accounts
+                  </p>
+                </div>
+              </div>
               <div className="flex items-center gap-2 shrink-0">
-                <span className="px-2 py-0.5 rounded-full bg-[#7560DF]/12 text-[#7560DF] dark:text-[#B09EFC] text-[11px] font-extrabold tabular-nums">
-                  {totalAccountsCount.toLocaleString()} accounts
+                <span className="px-2.5 py-0.5 rounded-full bg-[#7560DF]/15 text-[#7560DF] dark:text-[#B09EFC] text-xs font-extrabold tabular-nums">
+                  {totalAccountsCount.toLocaleString()}
                 </span>
                 <ChevronRight className="w-4 h-4 text-slate-400" />
               </div>
@@ -1284,6 +1242,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {(isOwner || isAdmin) && (
+        <TotalRegistrationModal
+          isOpen={showRegistrationModal}
+          onClose={() => setShowRegistrationModal(false)}
+        />
       )}
     </div>
   );

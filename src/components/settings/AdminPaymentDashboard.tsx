@@ -54,7 +54,6 @@ import {
   syncSubscriptionLifecycleViaServer,
 } from '../../lib/subscriptionHelpers';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
-import { REMOVED_ACCOUNT_IDS } from '../../lib/socialHelpers';
 
 interface AdminPaymentDashboardProps {
   isOpen: boolean;
@@ -187,10 +186,6 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
     if (!isOpen || !canAccess || !hasVerifiedFirebaseSession || !currentUser?.uid) return;
     syncSubscriptionLifecycleViaServer(currentUser.uid).catch(() => {});
   }, [isOpen, canAccess, hasVerifiedFirebaseSession, currentUser?.uid]);
-
-  const totalAccountsCount = useMemo(() => {
-    return allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId)).length;
-  }, [allUsers]);
 
   const usersById = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -740,31 +735,6 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
             </button>
           </div>
         )}
-
-        {/* Total Registered Accounts Banner (Owner & Admin Only) */}
-        <section className="p-4 rounded-2xl bg-gradient-to-r from-[#7560DF]/12 via-white to-amber-500/10 dark:from-[#7560DF]/20 dark:via-[#17132d] dark:to-amber-500/10 border border-[#7560DF]/30 dark:border-purple-800/50 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#7560DF] text-white flex items-center justify-center shadow-sm shadow-[#7560DF]/30 shrink-0">
-              <Users className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white block">
-                Total Registered Accounts
-              </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                All active accounts created on Ethio Chat
-              </span>
-            </div>
-          </div>
-          <div className="text-right shrink-0">
-            <span className="text-2xl font-extrabold text-[#7560DF] dark:text-[#B09EFC] tabular-nums block leading-none">
-              {totalAccountsCount.toLocaleString()}
-            </span>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-              Accounts
-            </span>
-          </div>
-        </section>
 
         {/* 6 KPI Summary Cards */}
         <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

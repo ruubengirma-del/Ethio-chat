@@ -6,8 +6,7 @@ import { doc, setDoc, writeBatch } from 'firebase/firestore';
 import { compressImage, processPostVideoFile } from '../../lib/mediaCompression';
 import {
   dispatchMentionNotifications,
-  countWords,
-  NON_VERIFIED_POST_MAX_WORDS,
+  NON_VERIFIED_POST_MAX_CHARS,
 } from '../../lib/socialHelpers';
 import { Post, MediaType, AudienceVisibility } from '../../types';
 import { AudienceSelector } from '../common/AudienceSelector';
@@ -55,8 +54,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   useBackHandler(isOpen, onClose);
   const isVerified = isUserGoldVerified(userProfile?.userId);
   const [content, setContent] = useState('');
-  const wordCount = countWords(content);
-  const exceedsWordLimit = !isVerified && wordCount > NON_VERIFIED_POST_MAX_WORDS;
+  const charCount = content.length;
+  const exceedsCharLimit = !isVerified && charCount > NON_VERIFIED_POST_MAX_CHARS;
   const [textColor, setTextColor] = useState<string>('default');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
@@ -196,9 +195,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       return;
     }
 
-    if (exceedsWordLimit) {
+    if (exceedsCharLimit) {
       setErrorMsg(
-        `Non-verified accounts can post up to ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words. Your post has ${wordCount.toLocaleString()} words. Upgrade to Verified for unlimited words.`
+        `Non-verified accounts can post up to ${NON_VERIFIED_POST_MAX_CHARS.toLocaleString()} characters. Your post has ${charCount.toLocaleString()} characters. Upgrade to Verified for unlimited characters.`
       );
       return;
     }
@@ -368,24 +367,25 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             onChange={(e) => setContent(e.target.value)}
             placeholder="Write a post, @mention someone, or attach up to 200 photos / video..."
             rows={4}
+            maxLength={isVerified ? undefined : NON_VERIFIED_POST_MAX_CHARS}
             className="w-full text-base bg-transparent border-0 focus:ring-0 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none outline-none leading-relaxed"
           />
 
           <div className="flex items-center justify-between text-[11px] font-semibold px-1">
             <span
               className={
-                exceedsWordLimit
+                exceedsCharLimit
                   ? 'text-rose-500 font-bold'
                   : 'text-slate-400 dark:text-slate-500'
               }
             >
               {isVerified
-                ? `${wordCount.toLocaleString()} ${wordCount === 1 ? 'word' : 'words'} · Unlimited`
-                : `${wordCount.toLocaleString()} / ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words`}
+                ? `${charCount.toLocaleString()} ${charCount === 1 ? 'character' : 'characters'} · Unlimited`
+                : `${charCount.toLocaleString()} / ${NON_VERIFIED_POST_MAX_CHARS.toLocaleString()} characters`}
             </span>
-            {exceedsWordLimit && (
+            {exceedsCharLimit && (
               <span className="text-rose-500 font-bold">
-                Verify account for unlimited words
+                Verify account for unlimited characters
               </span>
             )}
           </div>
@@ -600,7 +600,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
           <button
             onClick={handleCreatePost}
-            disabled={isPosting || isCompressing || !hasContentOrMedia || exceedsWordLimit}
+            disabled={isPosting || isCompressing || !hasContentOrMedia || exceedsCharLimit}
             className="flex items-center gap-2 px-6 py-2.5 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-[#7560DF]/25 hover:shadow-lg transition-all"
           >
             {isPosting ? (

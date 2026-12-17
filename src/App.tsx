@@ -28,7 +28,6 @@ import { RubGPTModal } from './components/settings/RubGPTModal';
 import { BlockedUsersModal } from './components/settings/BlockedUsersModal';
 import { DevicesModal } from './components/settings/DevicesModal';
 import {
-  TwoStepModal,
   AppLockConfigModal,
   PasscodeOverlay
 } from './components/settings/PrivacySecurityModals';
@@ -165,7 +164,6 @@ const MainAppContent: React.FC = () => {
   const [isBlockedOpen, setIsBlockedOpen] = useState(false);
   const [isDevicesOpen, setIsDevicesOpen] = useState(false);
 
-  const [isTwoStepOpen, setIsTwoStepOpen] = useState(false);
   const [isAppLockOpen, setIsAppLockOpen] = useState(false);
   const [isChatWallpaperOpen, setIsChatWallpaperOpen] = useState(false);
   const [isFontSizeOpen, setIsFontSizeOpen] = useState(false);
@@ -192,7 +190,6 @@ const MainAppContent: React.FC = () => {
   }, [isAddingAccount]);
 
   const [isAppLocked, setIsAppLocked] = useState<boolean>(true);
-  const [twoStepSessionTick, setTwoStepSessionTick] = useState<number>(0);
 
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
   const [activeTeamLiveStage, setActiveTeamLiveStage] = useState<{
@@ -238,7 +235,6 @@ const MainAppContent: React.FC = () => {
   useBackHandler(isRubGPTOpen, () => setIsRubGPTOpen(false));
   useBackHandler(isBlockedOpen, () => setIsBlockedOpen(false));
   useBackHandler(isDevicesOpen, () => setIsDevicesOpen(false));
-  useBackHandler(isTwoStepOpen, () => setIsTwoStepOpen(false));
   useBackHandler(isAppLockOpen, () => setIsAppLockOpen(false));
   useBackHandler(isChatWallpaperOpen, () => setIsChatWallpaperOpen(false));
   useBackHandler(isFontSizeOpen, () => setIsFontSizeOpen(false));
@@ -961,7 +957,6 @@ const MainAppContent: React.FC = () => {
             onOpenRubGPT={() => setIsRubGPTOpen(true)}
             onOpenBlocked={() => setIsBlockedOpen(true)}
             onOpenDevices={() => setIsDevicesOpen(true)}
-            onOpenTwoStep={() => setIsTwoStepOpen(true)}
             onOpenAppLock={() => setIsAppLockOpen(true)}
             onOpenChatWallpaper={() => setIsChatWallpaperOpen(true)}
             onOpenFontSize={() => setIsFontSizeOpen(true)}
@@ -1267,11 +1262,6 @@ const MainAppContent: React.FC = () => {
         onClose={() => setIsDevicesOpen(false)}
       />
 
-      <TwoStepModal
-        isOpen={isTwoStepOpen}
-        onClose={() => setIsTwoStepOpen(false)}
-      />
-
       <AppLockConfigModal
         isOpen={isAppLockOpen}
         onClose={() => setIsAppLockOpen(false)}
@@ -1322,23 +1312,8 @@ const MainAppContent: React.FC = () => {
         />
       )}
 
-      {/* Two-Step Verification / App Lock / Fingerprint Security Enforcement */}
+      {/* App Lock / Fingerprint Security Enforcement */}
       {currentUser && userProfile && (() => {
-        void twoStepSessionTick;
-        const twoFaOk = sessionStorage.getItem(`ethio_2fa_ok_${currentUser.uid}`) === 'true';
-        if (userProfile.twoStepEnabled && userProfile.twoStepPin && !twoFaOk) {
-          return (
-            <PasscodeOverlay
-              mode="2fa"
-              expectedPin={userProfile.twoStepPin}
-              onUnlock={() => {
-                sessionStorage.setItem(`ethio_2fa_ok_${currentUser.uid}`, 'true');
-                setTwoStepSessionTick((c) => c + 1);
-              }}
-              onSignOut={() => signOut()}
-            />
-          );
-        }
         if (
           userProfile.appLockEnabled &&
           (userProfile.appLockPin || userProfile.fingerprintLockEnabled) &&

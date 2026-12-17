@@ -76,7 +76,7 @@
         "authorUsername": { "type": "string", "maxLength": 50, "description": "Author username" },
         "authorDisplayName": { "type": "string", "maxLength": 100, "description": "Author name" },
         "authorPhotoURL": { "type": "string", "maxLength": 500000, "description": "Author photo" },
-        "content": { "type": "string", "maxLength": 700000, "description": "Text content of post (up to 3,000 words for non-verified, unlimited for verified)" },
+        "content": { "type": "string", "maxLength": 700000, "description": "Text content of post (up to 3,000 characters for non-verified, unlimited for verified)" },
         "textColor": { "type": "string", "maxLength": 32, "description": "Verified-exclusive post text color/gradient ID (nc_01..nc_50 or default)" },
         "mediaUrl": { "type": "string", "maxLength": 2000000, "description": "Compressed media data or URL" },
         "mediaType": { "type": "string", "enum": ["none", "image", "video"], "description": "Media type" },
@@ -830,6 +830,20 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["deviceId", "accountUids", "accountCount", "createdAt", "updatedAt"]
+    },
+    "DeletedAccount": {
+      "title": "DeletedAccount",
+      "description": "Record of user accounts that were deleted, visible exclusively to Owner and Admin",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 50 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500000 },
+        "deletedAt": { "type": "string" }
+      },
+      "required": ["userId", "username", "displayName", "deletedAt"]
     }
   },
   "firestore": {
@@ -876,6 +890,7 @@
     "/transactionLocks/{txKey}": { "schema": "TransactionLock", "description": "Uniqueness lock for Telebirr/CBE transaction IDs" },
     "/userPendingLocks/{userId}": { "schema": "UserPendingLock", "description": "Prevents duplicate pending payment submissions per user" },
     "/paymentAuditLogs/{logId}": { "schema": "PaymentAuditLog", "description": "Immutable log of approvals, rejections, and Owner config changes" },
-    "/deviceAccountLocks/{deviceId}": { "schema": "DeviceAccountLock", "description": "Device-level 5-account creation registry (Owner & Admin exempt)" }
+    "/deviceAccountLocks/{deviceId}": { "schema": "DeviceAccountLock", "description": "Device-level 5-account creation registry (Owner & Admin exempt)" },
+    "/deletedAccounts/{userId}": { "schema": "DeletedAccount", "description": "Deleted account registry readable strictly by Owner and Admin" }
   }
 }

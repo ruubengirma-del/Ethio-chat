@@ -687,3 +687,13 @@ export interface PaymentAuditLog {
   createdAt: string;
 }
 
+export interface DeletedAccountRecord {
+  userId: string;
+  username: string;
+  displayName: string;
+  email?: string;
+  photoURL?: string;
+  deletedAt: string;
+}
+
+

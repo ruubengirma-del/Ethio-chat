@@ -185,7 +185,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
 
   const myReadReceiptsOn = userProfile?.readReceiptsEnabled !== false;
   const reactionsEnabled = userProfile?.messageReactionsEnabled !== false;
-  const autoDownloadOn = userProfile?.autoDownloadMedia !== false;
+  const autoDownloadOn = true;
   const fontSizeClass =
     userProfile?.chatFontSize === 'small'
       ? 'text-xs'
