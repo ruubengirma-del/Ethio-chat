@@ -114,6 +114,10 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     return () => unsub();
   }, [listenerVersion]);
 
+  const totalRegisteredAccounts = useMemo(() => {
+    return allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId)).length;
+  }, [allUsers]);
+
   // All non-blocked, non-removed users with pinned accounts permanently at top, then newest accounts first
   const sortedAllUsers = useMemo(() => {
     return sortUsersWithPinnedFirst(
@@ -436,18 +440,25 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
 
       {/* Header + Search Input */}
       <div className="bg-white dark:bg-[#16132b] rounded-3xl p-4 border border-slate-200/80 dark:border-purple-950/40 shadow-sm space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Users className="w-5 h-5 text-[#7560DF]" />
-            <h2 className="font-extrabold text-base text-slate-900 dark:text-white">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Users className="w-5 h-5 text-[#7560DF] shrink-0" />
+            <h2 className="font-extrabold text-base text-slate-900 dark:text-white truncate">
               {t('allUsersTitle')}
-              {canSeeTotalUsersCount ? ` (${sortedAllUsers.length})` : ''}
+              {canSeeTotalUsersCount ? ` (${totalRegisteredAccounts.toLocaleString()})` : ''}
             </h2>
           </div>
-          <span className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] flex items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5" />
-            Newest First
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {canSeeTotalUsersCount && (
+              <span className="px-2.5 py-0.5 rounded-full bg-[#7560DF]/12 text-[#7560DF] dark:text-[#B09EFC] text-[11px] font-extrabold tabular-nums">
+                {totalRegisteredAccounts.toLocaleString()} accounts
+              </span>
+            )}
+            <span className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5" />
+              Newest First
+            </span>
+          </div>
         </div>
 
         <div className="relative">

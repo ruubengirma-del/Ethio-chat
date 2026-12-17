@@ -4,7 +4,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { SUPPORTED_LANGUAGES } from '../../lib/i18n';
 import { isSimulatedOffline, setSimulatedOffline } from '../../lib/offlineSync';
-import { FONT_STYLES } from '../../lib/socialHelpers';
+import { FONT_STYLES, REMOVED_ACCOUNT_IDS } from '../../lib/socialHelpers';
 import { 
   Moon, 
   Sun, 
@@ -97,6 +97,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     devices,
     savedAccounts,
     updateUserProfileData,
+    allUsers,
     isOwner,
     isAdmin,
     isUserGoldVerified,
@@ -117,6 +118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [supportError, setSupportError] = useState<string | null>(null);
 
   const canSeeSupportEmail = isOwner || isAdmin;
+  const totalAccountsCount = allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId)).length;
 
   useBackHandler(showSupportModal, () => setShowSupportModal(false));
   useBackHandler(showLanguageModal, () => setShowLanguageModal(false));
@@ -951,7 +953,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-400" />
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-[#7560DF]/12 text-[#7560DF] dark:text-[#B09EFC] text-[11px] font-extrabold tabular-nums">
+                  {totalAccountsCount.toLocaleString()} accounts
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </div>
             </div>
           )}
 

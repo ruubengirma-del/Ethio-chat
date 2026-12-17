@@ -1079,17 +1079,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     let cancelled = false;
-    fetchVerifiedServerRole(uid).then((res) => {
-      if (cancelled) return;
-      if (res && res.uid === uid) {
-        setServerVerifiedRole({ uid, role: res.role });
-      } else {
-        setServerVerifiedRole({ uid, role: 'user' });
-      }
-    });
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadRole = (attempt: number) => {
+      fetchVerifiedServerRole(uid).then((res) => {
+        if (cancelled) return;
+        if (res && res.uid === uid) {
+          setServerVerifiedRole({ uid, role: res.role });
+        } else if (attempt < 3) {
+          retryTimer = setTimeout(() => loadRole(attempt + 1), 1800 * (attempt + 1));
+        } else {
+          setServerVerifiedRole({ uid, role: 'user' });
+        }
+      });
+    };
+
+    loadRole(0);
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [firebaseAuthUser?.uid, currentUser?.uid]);
 
