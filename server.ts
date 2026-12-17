@@ -2049,13 +2049,20 @@ function addCalendarMonthsUtc(startDate: Date, months: number): Date {
   return result;
 }
 
+const ADMIN_EMAILS_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedAdminEmailsList: string[] | null = null;
+let cachedAdminEmailsAt = 0;
+
 async function fetchAdminEmailsWithUserToken(idToken: string): Promise<string[]> {
+  if (cachedAdminEmailsList && Date.now() - cachedAdminEmailsAt < ADMIN_EMAILS_CACHE_TTL_MS) {
+    return cachedAdminEmailsList;
+  }
   try {
     const docUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/appConfig/roles`;
     const resp = await fetch(docUrl, {
       headers: { Authorization: `Bearer ${idToken}` },
     });
-    if (!resp.ok) return [SUBSCRIPTION_DEFAULT_ADMIN_EMAIL];
+    if (!resp.ok) return cachedAdminEmailsList || [SUBSCRIPTION_DEFAULT_ADMIN_EMAIL];
     const data = (await resp.json()) as {
       fields?: {
         adminEmails?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
@@ -2068,9 +2075,11 @@ async function fetchAdminEmailsWithUserToken(idToken: string): Promise<string[]>
     if (!list.includes(SUBSCRIPTION_DEFAULT_ADMIN_EMAIL)) {
       list.push(SUBSCRIPTION_DEFAULT_ADMIN_EMAIL);
     }
+    cachedAdminEmailsList = list;
+    cachedAdminEmailsAt = Date.now();
     return list;
   } catch {
-    return [SUBSCRIPTION_DEFAULT_ADMIN_EMAIL];
+    return cachedAdminEmailsList || [SUBSCRIPTION_DEFAULT_ADMIN_EMAIL];
   }
 }
 
@@ -2282,6 +2291,16 @@ app.post('/api/subscription/authorize-review', async (req, res) => {
     }
   }
 
+  if (decision === 'APPROVED' && targetUserId) {
+    verifiedSubscriptionCache.set(targetUserId, {
+      active: true,
+      expiresAtMs: expiresDate.getTime(),
+      checkedAt: Date.now(),
+    });
+  } else if (decision === 'REJECTED' && targetUserId) {
+    // leave existing subscription cache untouched unless expired separately
+  }
+
   res.json({
     authorized: true,
     role: verified.role,
@@ -2317,7 +2336,7 @@ app.post('/api/subscription/authorize-owner-config', async (req, res) => {
 const SUBSCRIPTION_DAY_MS = 24 * 60 * 60 * 1000;
 
 function readRestString(fields: Record<string, any>, key: string): string {
-  return String(fields?.[key]?.stringValue || '');
+  return String(fields?.[key]?.stringValue || fields?.[key]?.timestampValue || '');
 }
 
 function readRestNumber(fields: Record<string, any>, key: string): number {
@@ -2424,6 +2443,12 @@ async function processSubscriptionLifecycleRecord(params: {
     );
 
     if (!updatedSub) return 'unchanged';
+
+    verifiedSubscriptionCache.set(userId, {
+      active: false,
+      expiresAtMs,
+      checkedAt: Date.now(),
+    });
 
     await patchFirestoreRestDoc(
       `users/${encodeURIComponent(userId)}`,
@@ -2680,9 +2705,23 @@ const ALLOWED_VERIFIED_NAME_COLOR_IDS = new Set([
   ...Array.from({ length: 80 }, (_, i) => `nc_${String(i + 1).padStart(2, '0')}`),
 ]);
 
+interface CachedVerifiedSubscription {
+  active: boolean;
+  expiresAtMs: number;
+  checkedAt: number;
+}
+
+const VERIFIED_SUB_CACHE_TTL_MS = 10 * 60 * 1000;
+const verifiedSubscriptionCache = new Map<string, CachedVerifiedSubscription>();
+
+function readRestBool(fields: Record<string, any>, key: string): boolean {
+  return fields?.[key]?.booleanValue === true;
+}
+
 function parseSubscriptionValidity(fields: Record<string, any>): {
   active: boolean;
   expiredOrInactive: boolean;
+  expiresAtMs: number;
 } {
   const status = readRestString(fields, 'status').toLowerCase();
   const premiumStatus = readRestString(fields, 'premiumStatus').toLowerCase();
@@ -2692,59 +2731,128 @@ function parseSubscriptionValidity(fields: Record<string, any>): {
     readRestNumber(fields, 'expiresAtMs') ||
     (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
 
-  const isStatusActive = status === 'active' && (!premiumStatus || premiumStatus === 'active');
+  const isStatusActive =
+    (status === 'active' || (!status && premiumStatus === 'active')) &&
+    (!premiumStatus || premiumStatus === 'active');
   const active = isStatusActive && Boolean(expiresAtMs) && expiresAtMs > Date.now();
   return {
     active,
     expiredOrInactive: !active,
+    expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : 0,
   };
 }
+
+function parseUserDocVerifiedValidity(fields: Record<string, any>): {
+  foundVerifiedFields: boolean;
+  active: boolean;
+  expiresAtMs: number;
+} {
+  const isPremium = readRestBool(fields, 'isPremium');
+  const goldVerified = readRestBool(fields, 'goldVerified');
+  const subStatus = (
+    readRestString(fields, 'subscriptionStatus') || readRestString(fields, 'premiumStatus')
+  ).toLowerCase();
+  const expiresAtIso =
+    readRestString(fields, 'premiumExpiryDate') || readRestString(fields, 'subscriptionExpiresAt');
+  const parsedExpiryMs = expiresAtIso ? new Date(expiresAtIso).getTime() : 0;
+  const expiresAtMs = Number.isFinite(parsedExpiryMs) ? parsedExpiryMs : 0;
+
+  const hasFlag = isPremium || goldVerified || Boolean(subStatus);
+  if (!hasFlag) {
+    return { foundVerifiedFields: false, active: false, expiresAtMs: 0 };
+  }
+
+  const notExpired = !expiresAtMs || expiresAtMs > Date.now();
+  const statusOk =
+    subStatus === 'active' || (!subStatus && isPremium && goldVerified);
+  const active = Boolean((isPremium || goldVerified) && statusOk && notExpired);
+  return {
+    foundVerifiedFields: true,
+    active,
+    expiresAtMs,
+  };
+}
+
+type SubscriptionLookupResult =
+  | { kind: 'sub'; fields: Record<string, any> }
+  | { kind: 'user'; fields: Record<string, any> }
+  | { kind: 'not_found' }
+  | { kind: 'quota_exceeded'; detail: string }
+  | { kind: 'unavailable'; detail: string };
 
 async function fetchSubscriptionFieldsForVerifiedUid(
   uid: string,
   idToken?: string
-): Promise<Record<string, any> | null> {
-  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}`;
+): Promise<SubscriptionLookupResult> {
   const keySuffix = firebaseApiKey ? `?key=${firebaseApiKey}` : '';
+  const authHeaders: Record<string, string> = idToken
+    ? { Authorization: `Bearer ${idToken}` }
+    : {};
 
-  // 1. Direct lookup with caller's verified Firebase ID token
-  if (idToken) {
+  // 0. Server-side Admin SDK when ADC/service-account credentials exist
+  if (adminReady && adminCredentialsAvailable && !adminFirestoreUnavailable) {
     try {
-      const resp = await fetch(`${baseDocUrl}${keySuffix}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (resp.ok) {
-        const json = (await resp.json()) as { fields?: Record<string, any> };
-        if (json?.fields) return json.fields;
-      } else if (resp.status !== 404) {
-        const errSnippet = await resp.text().catch(() => '');
-        console.warn(
-          `[VerifiedCheck] Bearer GET subscriptions/${uid} returned HTTP ${resp.status}:`,
-          errSnippet.slice(0, 200)
-        );
+      const adminDb = getAdminFirestore(getApp(), firestoreDatabaseId);
+      const snap = await adminDb.collection('subscriptions').doc(uid).get();
+      if (snap.exists) {
+        const data = snap.data() || {};
+        return {
+          kind: 'sub',
+          fields: {
+            status: { stringValue: String(data.status || '') },
+            premiumStatus: { stringValue: String(data.premiumStatus || '') },
+            expiresAt: { stringValue: String(data.expiresAt || '') },
+            premiumExpiryDate: { stringValue: String(data.premiumExpiryDate || '') },
+            expiresAtMs: { integerValue: String(Number(data.expiresAtMs || 0)) },
+          },
+        };
       }
-    } catch (err) {
-      console.warn('[VerifiedCheck] Bearer GET error:', err instanceof Error ? err.message : err);
+    } catch (err: any) {
+      if (isMissingAdcError(err)) {
+        adminFirestoreUnavailable = true;
+        adminCredentialsAvailable = false;
+      } else if (String(err?.message || '').toLowerCase().includes('quota')) {
+        return { kind: 'quota_exceeded', detail: String(err?.message || 'Quota exceeded') };
+      }
     }
   }
 
-  // 2. Fallback direct lookup using project Web API key (safe after verifyIdToken verified uid; subscriptions writes are Owner/Admin only)
+  // 1. Direct REST GET on subscriptions/{uid} (allow read: if true; pass Bearer token when available)
+  const subDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}${keySuffix}`;
   try {
-    const publicResp = await fetch(`${baseDocUrl}${keySuffix}`);
-    if (publicResp.ok) {
-      const json = (await publicResp.json()) as { fields?: Record<string, any> };
-      if (json?.fields) return json.fields;
+    const resp = await fetch(subDocUrl, { headers: authHeaders });
+    if (resp.ok) {
+      const json = (await resp.json()) as { fields?: Record<string, any> };
+      if (json?.fields) return { kind: 'sub', fields: json.fields };
+      return { kind: 'not_found' };
     }
-  } catch {
-    // continue to structuredQuery fallback
+    if (resp.status === 429) {
+      const errSnippet = await resp.text().catch(() => '');
+      return { kind: 'quota_exceeded', detail: errSnippet.slice(0, 300) };
+    }
+    if (resp.status !== 404) {
+      const errSnippet = await resp.text().catch(() => '');
+      console.warn(
+        `[VerifiedCheck] GET subscriptions/${uid} returned HTTP ${resp.status}:`,
+        errSnippet.slice(0, 200)
+      );
+      if (resp.status >= 500) {
+        return { kind: 'unavailable', detail: `HTTP ${resp.status}` };
+      }
+    }
+  } catch (err) {
+    console.warn('[VerifiedCheck] GET subscriptions error:', err instanceof Error ? err.message : err);
   }
 
-  // 3. Fallback structuredQuery by userId field (matches client subscriptionsMap keyed by sub.userId)
+  // 2. Fallback structuredQuery by userId field on subscriptions (with Bearer token when present)
   try {
     const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents:runQuery${keySuffix}`;
     const qResp = await fetch(queryUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'subscriptions' }],
@@ -2759,6 +2867,10 @@ async function fetchSubscriptionFieldsForVerifiedUid(
         },
       }),
     });
+    if (qResp.status === 429) {
+      const errSnippet = await qResp.text().catch(() => '');
+      return { kind: 'quota_exceeded', detail: errSnippet.slice(0, 300) };
+    }
     if (qResp.ok) {
       const rows = (await qResp.json()) as Array<{ document?: { fields?: Record<string, any> } }>;
       const docs = (Array.isArray(rows) ? rows : [])
@@ -2766,14 +2878,32 @@ async function fetchSubscriptionFieldsForVerifiedUid(
         .filter((f): f is Record<string, any> => Boolean(f));
       if (docs.length > 0) {
         const activeMatch = docs.find((f) => parseSubscriptionValidity(f).active);
-        return activeMatch || docs[0];
+        return { kind: 'sub', fields: activeMatch || docs[0] };
+      }
+    }
+  } catch {
+    // continue to users/{uid} fallback
+  }
+
+  // 3. Fallback GET users/{uid} (Owner/Admin-protected Verified fields in firestore.rules)
+  try {
+    const userDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users/${encodeURIComponent(uid)}${keySuffix}`;
+    const uResp = await fetch(userDocUrl, { headers: authHeaders });
+    if (uResp.status === 429) {
+      const errSnippet = await uResp.text().catch(() => '');
+      return { kind: 'quota_exceeded', detail: errSnippet.slice(0, 300) };
+    }
+    if (uResp.ok) {
+      const uJson = (await uResp.json()) as { fields?: Record<string, any> };
+      if (uJson?.fields) {
+        return { kind: 'user', fields: uJson.fields };
       }
     }
   } catch {
     // ignore
   }
 
-  return null;
+  return { kind: 'not_found' };
 }
 
 async function checkActiveVerifiedSubscriptionForUid(
@@ -2781,30 +2911,99 @@ async function checkActiveVerifiedSubscriptionForUid(
   idToken: string,
   messages?: { required?: string; expired?: string }
 ): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
-  const subFields = await fetchSubscriptionFieldsForVerifiedUid(uid, idToken);
-  if (!subFields) {
+  const now = Date.now();
+  const cached = verifiedSubscriptionCache.get(uid);
+  if (
+    cached &&
+    now - cached.checkedAt < VERIFIED_SUB_CACHE_TTL_MS &&
+    cached.active &&
+    (!cached.expiresAtMs || cached.expiresAtMs > now)
+  ) {
+    return { ok: true };
+  }
+
+  const lookup = await fetchSubscriptionFieldsForVerifiedUid(uid, idToken);
+
+  if (lookup.kind === 'quota_exceeded' || lookup.kind === 'unavailable') {
+    if (cached && cached.active && (!cached.expiresAtMs || cached.expiresAtMs > now)) {
+      return { ok: true };
+    }
+    const dbConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`;
+    if (lookup.kind === 'quota_exceeded') {
+      return {
+        ok: false,
+        status: 429,
+        code: 'FIRESTORE_QUOTA_EXCEEDED',
+        error: `Firestore daily free-tier read quota is temporarily exhausted while verifying your subscription. Please try again after the daily reset or review database quota: ${dbConsoleUrl}`,
+      };
+    }
     return {
       ok: false,
-      status: 403,
-      code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
-      error:
-        messages?.required || 'An active Verified subscription is required to use this feature.',
+      status: 503,
+      code: 'SUBSCRIPTION_VERIFICATION_UNAVAILABLE',
+      error: 'Unable to verify Verified subscription right now. Please try again in a moment.',
     };
   }
 
-  const validity = parseSubscriptionValidity(subFields);
-  if (!validity.active) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
-      error:
-        messages?.expired ||
-        'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
-    };
+  if (lookup.kind === 'sub') {
+    const validity = parseSubscriptionValidity(lookup.fields);
+    verifiedSubscriptionCache.set(uid, {
+      active: validity.active,
+      expiresAtMs: validity.expiresAtMs,
+      checkedAt: now,
+    });
+    if (!validity.active) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+        error:
+          messages?.expired ||
+          'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
+      };
+    }
+    return { ok: true };
   }
 
-  return { ok: true };
+  if (lookup.kind === 'user') {
+    const userValidity = parseUserDocVerifiedValidity(lookup.fields);
+    if (userValidity.active) {
+      verifiedSubscriptionCache.set(uid, {
+        active: true,
+        expiresAtMs: userValidity.expiresAtMs,
+        checkedAt: now,
+      });
+      return { ok: true };
+    }
+    if (userValidity.foundVerifiedFields) {
+      verifiedSubscriptionCache.set(uid, {
+        active: false,
+        expiresAtMs: userValidity.expiresAtMs,
+        checkedAt: now,
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: 'VERIFIED_SUBSCRIPTION_EXPIRED',
+        error:
+          messages?.expired ||
+          'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
+      };
+    }
+  }
+
+  verifiedSubscriptionCache.set(uid, {
+    active: false,
+    expiresAtMs: 0,
+    checkedAt: now,
+  });
+  return {
+    ok: false,
+    status: 403,
+    code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+    error:
+      messages?.required || 'An active Verified subscription is required to use this feature.',
+  };
 }
 
 async function requireActiveVerifiedCaller(

@@ -696,10 +696,10 @@ service cloud.firestore {
     match /posts/{postId} {
       allow read: if true;
       allow create: if isValidId(postId) && isValidPost(incoming()) && incoming().postId == postId &&
-        (incoming().content.size() <= 12000 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
+        (incoming().content.size() <= 22800 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
         (!('textColor' in incoming()) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
       allow update: if isValidId(postId) && isValidPost(incoming()) &&
-        (incoming().content.size() <= 12000 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
+        (incoming().content.size() <= 22800 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
         (!incoming().diff(resource.data).affectedKeys().hasAny(['textColor']) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
       allow delete: if isValidId(postId);
 
@@ -740,18 +740,32 @@ service cloud.firestore {
       }
     }
 
-    // Stories Collection
+    // Stories Collection (restricted to author & mutually added friends)
     match /stories/{storyId} {
-      allow read: if true;
-      allow create: if isValidId(storyId) && isValidStory(incoming()) && incoming().storyId == storyId;
-      allow update: if isValidId(storyId) && isValidStory(incoming());
-      allow delete: if isValidId(storyId);
+      allow get: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isOwnerOrAdmin() ||
+        (
+          exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + resource.data.authorId)) &&
+          exists(/databases/$(database)/documents/follows/$(resource.data.authorId + '_' + request.auth.uid))
+        )
+      );
+      allow list: if isSignedIn();
+      allow create: if isValidId(storyId) && isSignedIn() && isValidStory(incoming()) &&
+        incoming().storyId == storyId && incoming().authorId == request.auth.uid;
+      allow update: if isValidId(storyId) && isSignedIn() && isValidStory(incoming()) && (
+        resource.data.authorId == request.auth.uid ||
+        isOwnerOrAdmin() ||
+        incoming().diff(resource.data).affectedKeys().hasOnly(['viewsCount'])
+      );
+      allow delete: if isValidId(storyId) && isSignedIn() && (resource.data.authorId == request.auth.uid || isOwnerOrAdmin());
 
       // Ordered story viewers & story-only emoji reactions
       match /views/{viewerId} {
-        allow read: if true;
-        allow create, update: if isValidId(viewerId) && isValidStoryView(incoming()) && incoming().viewerId == viewerId;
-        allow delete: if isValidId(viewerId);
+        allow read: if isSignedIn();
+        allow create, update: if isValidId(viewerId) && isSignedIn() && isValidStoryView(incoming()) &&
+          incoming().viewerId == viewerId && request.auth.uid == viewerId;
+        allow delete: if isValidId(viewerId) && isSignedIn() && (request.auth.uid == viewerId || isOwnerOrAdmin());
       }
     }
 

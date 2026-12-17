@@ -41,6 +41,7 @@ import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { StyledUserName } from '../common/StyledUserName';
 import { PremiumRichText, PremiumStickerCard } from '../common/PremiumRichText';
 import { PremiumComposerTools, MessageVoiceTextAction } from '../common/VoiceTextTools';
+import { UnlimitedReactionPicker } from '../common/UnlimitedReactionPicker';
 import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
@@ -1668,20 +1669,23 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                   </div>
                 </div>
 
-                {/* Inline 8-Emoji Reaction Picker when opened */}
+                {/* Inline Reaction Picker (8 presets for standard users, unlimited for Verified) */}
                 {activeReactionMsgId === msg.messageId && (
-                  <div className="mt-1 px-2 py-1 rounded-2xl bg-white dark:bg-[#1f1b38] border border-slate-200 dark:border-purple-800 shadow-md flex items-center gap-1">
-                    {REACTION_EMOJIS_8.map((item) => (
-                      <button
-                        key={item.emoji}
-                        type="button"
-                        onClick={() => handleToggleTeamReaction(msg, item.emoji)}
-                        className="text-base p-1 hover:scale-125 transition-transform"
-                      >
-                        {item.emoji}
-                      </button>
-                    ))}
-                  </div>
+                  <UnlimitedReactionPicker
+                    className="mt-1 max-w-[320px]"
+                    quickEmojis={REACTION_EMOJIS_8.map((item) => item.emoji)}
+                    selectedEmojis={
+                      userProfile && msg.reactions
+                        ? Object.entries(msg.reactions)
+                            .filter(([, uids]) => Array.isArray(uids) && uids.includes(userProfile.userId))
+                            .map(([em]) => em)
+                        : []
+                    }
+                    isVerified={isViewerVerified}
+                    onSelectEmoji={(emoji) => handleToggleTeamReaction(msg, emoji)}
+                    surface="light"
+                    compact
+                  />
                 )}
 
                 {/* Reaction Pills */}

@@ -259,7 +259,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
             </h2>
             {!isEditMode && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Today: {todayCount} / 2 stories · Disappears after 24h
+                Today: {todayCount} / 2 stories · 24h · {t('audienceMutualFriends')}
               </p>
             )}
           </div>
@@ -348,6 +348,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 visibility={visibility}
                 excludedUserIds={excludedUserIds}
                 allowedUserIds={allowedUserIds}
+                storyMutualOnly
                 onChange={(next) => {
                   setVisibility(next.visibility);
                   setExcludedUserIds(next.excludedUserIds);

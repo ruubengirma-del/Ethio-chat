@@ -237,7 +237,7 @@ export interface StreamingTtsController {
 
 export function startStreamingSpeechWithVerifiedGemini(
   rawText: string,
-  getToken: () => Promise<string | null>,
+  getToken: (forceRefresh?: boolean) => Promise<string | null>,
   callbacks?: {
     onPlaybackStart?: () => void;
     onPlaybackEnd?: () => void;
@@ -255,11 +255,15 @@ export function startStreamingSpeechWithVerifiedGemini(
   if (AudioCtx) {
     try {
       audioCtx = new AudioCtx({ sampleRate: 24000 });
-      if (audioCtx.state === 'suspended') {
-        void audioCtx.resume().catch(() => {});
-      }
     } catch {
-      audioCtx = null;
+      try {
+        audioCtx = new AudioCtx();
+      } catch {
+        audioCtx = null;
+      }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      void audioCtx.resume().catch(() => {});
     }
   }
 
@@ -294,14 +298,17 @@ export function startStreamingSpeechWithVerifiedGemini(
       return { ...cached, cached: true };
     }
 
-    const idToken = await getToken();
+    let idToken = await getToken(false);
+    if (!idToken) {
+      idToken = await getToken(true);
+    }
     if (!idToken) {
       const err = new Error('Please sign in once to refresh your session.') as Error & { status?: number };
       err.status = 401;
       throw err;
     }
 
-    const res = await fetch('/api/ai/tts-stream', {
+    let res = await fetch('/api/ai/tts-stream', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -310,6 +317,21 @@ export function startStreamingSpeechWithVerifiedGemini(
       body: JSON.stringify({ text: cleanText }),
       signal: abortController.signal,
     });
+
+    if (res.status === 401) {
+      const freshToken = await getToken(true);
+      if (freshToken && freshToken !== idToken) {
+        res = await fetch('/api/ai/tts-stream', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${freshToken}`,
+          },
+          body: JSON.stringify({ text: cleanText }),
+          signal: abortController.signal,
+        });
+      }
+    }
 
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({}));
@@ -433,7 +455,7 @@ export function startStreamingSpeechWithVerifiedGemini(
       callbacks?.onPlaybackEnd?.();
     }
 
-    return { ...entry, cached: false };
+    return { ...entry, cached: !startedPlayback };
   })();
 
   promise.catch(() => {
@@ -478,10 +500,10 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
   onRequireVerified,
   compact = false,
 }) => {
-  const { currentUser, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
+  const { currentUser, userProfile, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
   const { language: ctxLanguage } = useLanguage();
   const effectiveLang = language !== 'en' ? language : ctxLanguage;
-  const isVerified = isUserGoldVerified(currentUser?.uid);
+  const isVerified = isUserGoldVerified(currentUser?.uid || userProfile?.userId);
   const t = TRANSLATIONS[effectiveLang] || TRANSLATIONS.en;
 
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'emojis' | 'stickers' | 'colors'>('none');
@@ -693,7 +715,7 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
     try {
       const ctrl = startStreamingSpeechWithVerifiedGemini(
         text,
-        () => getValidIdToken(true),
+        (force) => getValidIdToken(Boolean(force)),
         {
           onPlaybackStart: () => {
             setIsSynthesizing(false);
@@ -1081,10 +1103,10 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
   onDarkBubble = false,
   language = 'en',
 }) => {
-  const { currentUser, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
+  const { currentUser, userProfile, isUserGoldVerified, getValidIdToken, promptSessionRefresh } = useAuth();
   const { language: ctxLanguage } = useLanguage();
   const effectiveLang = language !== 'en' ? language : ctxLanguage;
-  const isVerified = isUserGoldVerified(currentUser?.uid);
+  const isVerified = isUserGoldVerified(currentUser?.uid || userProfile?.userId);
   const t = TRANSLATIONS[effectiveLang] || TRANSLATIONS.en;
 
   const [loading, setLoading] = useState(false);
@@ -1135,7 +1157,7 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         setTtsState(null);
         const ctrl = startStreamingSpeechWithVerifiedGemini(
           text || '',
-          () => getValidIdToken(true),
+          (force) => getValidIdToken(Boolean(force)),
           {
             onPlaybackStart: () => {
               setLoading(false);

@@ -56,7 +56,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onMarkHomeSeen,
   externalRefreshSignal = 0,
 }) => {
-  const { userProfile, currentUser, allUsers, blockedIds, nowTickMs } = useAuth();
+  const { userProfile, currentUser, allUsers, blockedIds, followingIds, followerIds, nowTickMs } = useAuth();
   const { t } = useLanguage();
   const [posts, setPosts] = useState<Post[]>([]);
   const [stories, setStories] = useState<Story[]>([]);
@@ -295,13 +295,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   }, [focusedPostId, focusedCommentId, posts]);
 
-  // Filter stories by privacy audience & blocked users
+  // Filter stories strictly to mutually-added users ("Add" + "Follow Back"), privacy audience & blocked users
   const visibleStories = useMemo(() => {
+    if (!currentUser) return [];
     return stories.filter((story) => {
       if (blockedIds.has(story.authorId)) return false;
-      return isAudienceVisibleToUser(story, currentUser?.uid);
+      if (story.authorId !== currentUser.uid) {
+        const isMutualAdd = followingIds.has(story.authorId) && followerIds.has(story.authorId);
+        if (!isMutualAdd) return false;
+      }
+      return isAudienceVisibleToUser(story, currentUser.uid);
     });
-  }, [stories, blockedIds, currentUser]);
+  }, [stories, blockedIds, currentUser, followingIds, followerIds]);
 
   return (
     <div

@@ -23,6 +23,7 @@ import {
 } from 'firebase/firestore';
 import { compressImage } from '../../lib/mediaCompression';
 import { REACTION_EMOJIS_8 } from '../../lib/socialHelpers';
+import { UnlimitedReactionPicker } from '../common/UnlimitedReactionPicker';
 import {
   X,
   Mic,
@@ -197,8 +198,9 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   members,
   onClose,
 }) => {
-  const { userProfile, updateUserProfileData } = useAuth();
+  const { userProfile, updateUserProfileData, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
+  const isViewerVerified = Boolean(isUserGoldVerified(currentUser.userId || userProfile?.userId));
   const [liveTeam, setLiveTeam] = useState<Team>(team);
   const [isMinimized, setIsMinimized] = useState(false);
   const hasSeenActiveLiveRef = useRef<boolean>(Boolean(team.liveRoom?.active));
@@ -2036,18 +2038,13 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
               )}
 
               {showEmojiTray && (
-                <div className="flex items-center justify-around py-1.5 px-2 rounded-2xl bg-white/10">
-                  {REACTION_EMOJIS_8.map((item) => (
-                    <button
-                      key={item.emoji}
-                      type="button"
-                      onClick={() => handleSendLiveComment(undefined, item.emoji)}
-                      className="text-xl p-1 hover:scale-125 transition-transform"
-                    >
-                      {item.emoji}
-                    </button>
-                  ))}
-                </div>
+                <UnlimitedReactionPicker
+                  quickEmojis={REACTION_EMOJIS_8.map((item) => item.emoji)}
+                  isVerified={isViewerVerified}
+                  onSelectEmoji={(emoji) => handleSendLiveComment(undefined, emoji)}
+                  surface="dark"
+                  compact
+                />
               )}
 
               <form onSubmit={(e) => handleSendLiveComment(e)} className="flex items-center gap-1.5">

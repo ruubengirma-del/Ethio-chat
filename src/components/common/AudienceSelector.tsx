@@ -8,6 +8,7 @@ interface AudienceSelectorProps {
   visibility: AudienceVisibility;
   excludedUserIds: string[];
   allowedUserIds: string[];
+  storyMutualOnly?: boolean;
   onChange: (next: {
     visibility: AudienceVisibility;
     excludedUserIds: string[];
@@ -19,9 +20,10 @@ export const AudienceSelector: React.FC<AudienceSelectorProps> = ({
   visibility,
   excludedUserIds,
   allowedUserIds,
+  storyMutualOnly = false,
   onChange,
 }) => {
-  const { currentUser, allUsers, updateUserProfileData } = useAuth();
+  const { currentUser, allUsers, followingIds, followerIds, updateUserProfileData } = useAuth();
   const { t } = useLanguage();
   const [editingMode, setEditingMode] = useState<'close_friends' | 'select_friends' | null>(null);
   const [draftIds, setDraftIds] = useState<string[]>([]);
@@ -30,6 +32,9 @@ export const AudienceSelector: React.FC<AudienceSelectorProps> = ({
   const otherUsers = allUsers
     .filter((u: UserProfile) => u.userId !== currentUser?.uid)
     .filter((u) => {
+      if (storyMutualOnly && !(followingIds.has(u.userId) && followerIds.has(u.userId))) {
+        return false;
+      }
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return u.username.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q);
@@ -84,9 +89,13 @@ export const AudienceSelector: React.FC<AudienceSelectorProps> = ({
   }> = [
     {
       id: 'public',
-      label: t('audiencePublic'),
-      desc: t('audiencePublicDesc'),
-      icon: <Globe className="w-4 h-4 text-emerald-500" />,
+      label: storyMutualOnly ? t('audienceMutualFriends') : t('audiencePublic'),
+      desc: storyMutualOnly ? t('audienceMutualFriendsDesc') : t('audiencePublicDesc'),
+      icon: storyMutualOnly ? (
+        <UserCheck className="w-4 h-4 text-emerald-500" />
+      ) : (
+        <Globe className="w-4 h-4 text-emerald-500" />
+      ),
     },
     {
       id: 'private',

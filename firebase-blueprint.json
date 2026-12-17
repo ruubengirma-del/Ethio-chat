@@ -76,7 +76,7 @@
         "authorUsername": { "type": "string", "maxLength": 50, "description": "Author username" },
         "authorDisplayName": { "type": "string", "maxLength": 100, "description": "Author name" },
         "authorPhotoURL": { "type": "string", "maxLength": 500000, "description": "Author photo" },
-        "content": { "type": "string", "maxLength": 700000, "description": "Text content of post (up to 3,000 characters for non-verified, unlimited for verified)" },
+        "content": { "type": "string", "maxLength": 700000, "description": "Text content of post (up to 5,700 characters for non-verified, unlimited for verified)" },
         "textColor": { "type": "string", "maxLength": 32, "description": "Verified-exclusive post text color/gradient ID (nc_01..nc_50 or default)" },
         "mediaUrl": { "type": "string", "maxLength": 2000000, "description": "Compressed media data or URL" },
         "mediaType": { "type": "string", "enum": ["none", "image", "video"], "description": "Media type" },
@@ -187,7 +187,7 @@
         "viewerUsername": { "type": "string", "maxLength": 50 },
         "viewerDisplayName": { "type": "string", "maxLength": 100 },
         "viewerPhotoURL": { "type": "string", "maxLength": 500000 },
-        "reactionEmoji": { "type": "string", "maxLength": 16 },
+        "reactionEmoji": { "type": "string", "maxLength": 32 },
         "viewedAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -457,7 +457,7 @@
         "authorPhotoURL": { "type": "string", "maxLength": 500000 },
         "text": { "type": "string", "maxLength": 1000 },
         "photoUrl": { "type": "string", "maxLength": 750000 },
-        "emoji": { "type": "string", "maxLength": 16 },
+        "emoji": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string" }
       },
       "required": ["commentId", "teamId", "authorId", "authorUsername", "authorDisplayName", "text"]

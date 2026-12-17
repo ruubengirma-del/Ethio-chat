@@ -37,6 +37,7 @@ import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { StyledUserName } from '../common/StyledUserName';
 import { PremiumRichText, PremiumStickerCard } from '../common/PremiumRichText';
 import { PremiumComposerTools, MessageVoiceTextAction } from '../common/VoiceTextTools';
+import { UnlimitedReactionPicker } from '../common/UnlimitedReactionPicker';
 import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
@@ -2042,25 +2043,22 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
               </button>
             </div>
 
-            {/* Quick Emoji Reaction Bar */}
+            {/* Quick Emoji Reaction Bar (Unlimited for Verified users) */}
             {reactionsEnabled && selectedMessage.status !== 'pending' && (
-              <div className="flex items-center justify-around py-1.5 bg-slate-50 dark:bg-[#241f42] rounded-2xl">
-                {['❤️', '😂', '😮', '😢', '👍', '🙏'].map((emoji) => {
-                  const reacted = userProfile && selectedMessage.reactions?.[emoji]?.includes(userProfile.userId);
-                  return (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => handleToggleReaction(selectedMessage, emoji)}
-                      className={`text-xl p-1.5 rounded-xl transition-transform hover:scale-125 ${
-                        reacted ? 'bg-[#7560DF]/20 ring-1 ring-[#7560DF]' : ''
-                      }`}
-                    >
-                      {emoji}
-                    </button>
-                  );
-                })}
-              </div>
+              <UnlimitedReactionPicker
+                quickEmojis={['❤️', '😂', '😮', '😢', '👍', '🙏']}
+                selectedEmojis={
+                  userProfile && selectedMessage.reactions
+                    ? Object.entries(selectedMessage.reactions)
+                        .filter(([, uids]) => Array.isArray(uids) && uids.includes(userProfile.userId))
+                        .map(([em]) => em)
+                    : []
+                }
+                isVerified={isViewerVerified}
+                onSelectEmoji={(emoji) => handleToggleReaction(selectedMessage, emoji)}
+                surface="light"
+                compact
+              />
             )}
 
             {/* Save / Download action (respects sender preventDownload lock for photos & videos) */}

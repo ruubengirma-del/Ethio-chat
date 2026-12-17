@@ -18,6 +18,7 @@ import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevi
 import { OnlineDot, OnlineStatusPill } from '../common/OnlineStatusBadge';
 import { StyledUserName } from '../common/StyledUserName';
 import { PremiumRichText } from '../common/PremiumRichText';
+import { UnlimitedReactionPicker } from '../common/UnlimitedReactionPicker';
 import { useBackHandler } from '../../lib/backNavigation';
 import { X, Send, Eye, ChevronLeft, ChevronRight, Trash2, Edit3, Download, Lock } from 'lucide-react';
 
@@ -592,28 +593,17 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           )}
         </div>
 
-        {/* Bottom 8 Emoji Reactions (Story-Only) + Direct-to-Messages Story Comment Bar */}
+        {/* Bottom Emoji Reactions (8 presets for standard users, unlimited for Verified) + Direct-to-Messages Story Comment Bar */}
         <div className="p-3.5 bg-gradient-to-t from-black via-black/90 to-transparent z-20 space-y-3">
           {!isOwner && (
             <>
-              <div className="flex items-center justify-between gap-1 bg-white/10 backdrop-blur-md rounded-2xl px-2 py-1.5">
-                {STORY_EMOJIS.map((item) => {
-                  const selected = myReactionEmoji === item.emoji;
-                  return (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => handleReactEmoji(item.emoji)}
-                      title={item.label}
-                      className={`text-xl sm:text-2xl hover:scale-125 active:scale-95 transition-transform p-1 rounded-full ${
-                        selected ? 'bg-white/25 scale-110' : ''
-                      }`}
-                    >
-                      {item.emoji}
-                    </button>
-                  );
-                })}
-              </div>
+              <UnlimitedReactionPicker
+                quickEmojis={STORY_EMOJIS.map((item) => item.emoji)}
+                selectedEmojis={myReactionEmoji ? [myReactionEmoji] : []}
+                isVerified={isViewerVerified}
+                onSelectEmoji={handleReactEmoji}
+                surface="dark"
+              />
 
               <form onSubmit={handleSendComment} className="flex items-center gap-2">
                 <input
