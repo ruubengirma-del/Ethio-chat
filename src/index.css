@@ -14,7 +14,8 @@
     width: 100%;
     min-height: 100dvh;
     overflow-x: clip;
-    overscroll-behavior-y: none;
+    overscroll-behavior: none;
+    touch-action: manipulation;
   }
 
   body {

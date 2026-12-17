@@ -15,6 +15,14 @@ import {
 } from 'firebase/firestore';
 import { AppNotification, AudienceVisibility, NotificationType, Post, UserProfile } from '../types';
 
+export const NON_VERIFIED_POST_MAX_WORDS = 3000;
+
+export function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
 export const REMOVED_ACCOUNT_IDS = new Set<string>([
   'test_uid_123',
   'g9qt35o22McPmPbCYEAVkZPgrOe2',

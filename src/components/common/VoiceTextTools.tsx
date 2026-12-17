@@ -133,6 +133,64 @@ export async function transcribeAudioWithVerifiedGemini(
   return String(data?.text || '').trim();
 }
 
+function getTtsCacheKey(cleanText: string): string {
+  return `${cleanText.length}:${cleanText.slice(0, 200)}:${cleanText.slice(-200)}`;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function buildWavBlobFromPcmChunks(chunks: Uint8Array[], sampleRate = 24000): Blob {
+  let totalBytes = 0;
+  for (const ch of chunks) totalBytes += ch.byteLength;
+  const wav = new Uint8Array(44 + totalBytes);
+  const view = new DataView(wav.buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + totalBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, totalBytes, true);
+  let pos = 44;
+  for (const ch of chunks) {
+    wav.set(ch, pos);
+    pos += ch.byteLength;
+  }
+  return new Blob([wav], { type: 'audio/wav' });
+}
+
+function cacheTtsEntry(cacheKey: string, blob: Blob): { blob: Blob; url: string } {
+  const url = URL.createObjectURL(blob);
+  if (ttsBlobCache.size >= TTS_CACHE_MAX) {
+    const oldestKey = ttsBlobCache.keys().next().value;
+    if (oldestKey) {
+      const old = ttsBlobCache.get(oldestKey);
+      if (old) URL.revokeObjectURL(old.url);
+      ttsBlobCache.delete(oldestKey);
+    }
+  }
+  const entry = { blob, url };
+  ttsBlobCache.set(cacheKey, entry);
+  return entry;
+}
+
 export async function synthesizeSpeechWithVerifiedGemini(
   rawText: string,
   idToken: string
@@ -142,7 +200,7 @@ export async function synthesizeSpeechWithVerifiedGemini(
     throw new Error('No readable text to convert into voice.');
   }
 
-  const cacheKey = cleanText.slice(0, 600);
+  const cacheKey = getTtsCacheKey(cleanText);
   const cached = ttsBlobCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -169,18 +227,228 @@ export async function synthesizeSpeechWithVerifiedGemini(
   }
 
   const blob = base64ToBlob(String(data.audioBase64), String(data.mimeType || 'audio/wav'));
-  const url = URL.createObjectURL(blob);
-  if (ttsBlobCache.size >= TTS_CACHE_MAX) {
-    const oldestKey = ttsBlobCache.keys().next().value;
-    if (oldestKey) {
-      const old = ttsBlobCache.get(oldestKey);
-      if (old) URL.revokeObjectURL(old.url);
-      ttsBlobCache.delete(oldestKey);
+  return cacheTtsEntry(cacheKey, blob);
+}
+
+export interface StreamingTtsController {
+  stop: () => void;
+  promise: Promise<{ blob: Blob; url: string; cached: boolean }>;
+}
+
+export function startStreamingSpeechWithVerifiedGemini(
+  rawText: string,
+  getToken: () => Promise<string | null>,
+  callbacks?: {
+    onPlaybackStart?: () => void;
+    onPlaybackEnd?: () => void;
+  }
+): StreamingTtsController {
+  const cleanText = stripTokensForSpeech(rawText);
+  const abortController = new AbortController();
+  const AudioCtx =
+    typeof window !== 'undefined'
+      ? (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+      : undefined;
+  let audioCtx: AudioContext | null = null;
+  let stopped = false;
+
+  if (AudioCtx) {
+    try {
+      audioCtx = new AudioCtx({ sampleRate: 24000 });
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
+    } catch {
+      audioCtx = null;
     }
   }
-  const entry = { blob, url };
-  ttsBlobCache.set(cacheKey, entry);
-  return entry;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    abortController.abort();
+    if (audioCtx) {
+      try {
+        void audioCtx.close();
+      } catch {}
+      audioCtx = null;
+    }
+    callbacks?.onPlaybackEnd?.();
+  };
+
+  const promise = (async () => {
+    if (!cleanText) {
+      stop();
+      throw new Error('No readable text to convert into voice.');
+    }
+
+    const cacheKey = getTtsCacheKey(cleanText);
+    const cached = ttsBlobCache.get(cacheKey);
+    if (cached) {
+      if (audioCtx) {
+        try {
+          void audioCtx.close();
+        } catch {}
+        audioCtx = null;
+      }
+      return { ...cached, cached: true };
+    }
+
+    const idToken = await getToken();
+    if (!idToken) {
+      const err = new Error('Please sign in once to refresh your session.') as Error & { status?: number };
+      err.status = 401;
+      throw err;
+    }
+
+    const res = await fetch('/api/ai/tts-stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ text: cleanText }),
+      signal: abortController.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      const err = new Error(errData?.error || 'Text to voice failed.') as Error & {
+        status?: number;
+        code?: string;
+      };
+      err.status = res.status;
+      err.code = errData?.code;
+      throw err;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let lineBuffer = '';
+    const pcmChunks: Uint8Array[] = [];
+    let sampleRate = 24000;
+    let nextStartTime = audioCtx ? audioCtx.currentTime + 0.04 : 0;
+    let startedPlayback = false;
+    let remainderByte: number | null = null;
+
+    const schedulePcm = (bytes: Uint8Array) => {
+      if (!audioCtx || stopped || bytes.byteLength === 0) return;
+      let aligned = bytes;
+      if (remainderByte !== null) {
+        const merged = new Uint8Array(bytes.byteLength + 1);
+        merged[0] = remainderByte;
+        merged.set(bytes, 1);
+        aligned = merged;
+        remainderByte = null;
+      }
+      if (aligned.byteLength % 2 === 1) {
+        remainderByte = aligned[aligned.byteLength - 1];
+        aligned = aligned.subarray(0, aligned.byteLength - 1);
+      }
+      if (aligned.byteLength < 2) return;
+
+      const samples = aligned.byteLength / 2;
+      const view = new DataView(aligned.buffer, aligned.byteOffset, aligned.byteLength);
+      const floatData = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        floatData[i] = view.getInt16(i * 2, true) / 32768;
+      }
+
+      const audioBuffer = audioCtx.createBuffer(1, samples, sampleRate);
+      audioBuffer.copyToChannel(floatData, 0);
+      const src = audioCtx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(audioCtx.destination);
+
+      const now = audioCtx.currentTime;
+      if (nextStartTime < now + 0.02) {
+        nextStartTime = now + 0.02;
+      }
+      src.start(nextStartTime);
+      nextStartTime += audioBuffer.duration;
+
+      if (!startedPlayback) {
+        startedPlayback = true;
+        callbacks?.onPlaybackStart?.();
+      }
+    };
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (parsed.type === 'meta' && typeof parsed.sampleRate === 'number') {
+        sampleRate = parsed.sampleRate;
+      } else if (parsed.type === 'pcm' && typeof parsed.data === 'string') {
+        const bytes = base64ToUint8Array(parsed.data);
+        if (bytes.byteLength > 0) {
+          pcmChunks.push(bytes);
+          schedulePcm(bytes);
+        }
+      } else if (parsed.type === 'error') {
+        throw new Error(parsed.error || 'Text to voice failed.');
+      }
+    };
+
+    while (!stopped) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      lineBuffer += decoder.decode(value, { stream: true });
+      const lines = lineBuffer.split('\n');
+      lineBuffer = lines.pop() || '';
+      for (const l of lines) {
+        handleLine(l);
+      }
+    }
+    if (lineBuffer.trim()) {
+      handleLine(lineBuffer);
+    }
+
+    if (pcmChunks.length === 0) {
+      throw new Error('Speech synthesis produced no audio output.');
+    }
+
+    const blob = buildWavBlobFromPcmChunks(pcmChunks, sampleRate);
+    const entry = cacheTtsEntry(cacheKey, blob);
+
+    if (audioCtx && !stopped) {
+      const remainingMs = Math.max(0, (nextStartTime - audioCtx.currentTime) * 1000);
+      setTimeout(() => {
+        if (!stopped) {
+          if (audioCtx) {
+            try {
+              void audioCtx.close();
+            } catch {}
+            audioCtx = null;
+          }
+          callbacks?.onPlaybackEnd?.();
+        }
+      }, remainingMs + 120);
+    } else {
+      callbacks?.onPlaybackEnd?.();
+    }
+
+    return { ...entry, cached: false };
+  })();
+
+  promise.catch(() => {
+    if (!stopped) {
+      if (audioCtx) {
+        try {
+          void audioCtx.close();
+        } catch {}
+        audioCtx = null;
+      }
+      callbacks?.onPlaybackEnd?.();
+    }
+  });
+
+  return { stop, promise };
 }
 
 interface PremiumComposerToolsProps {
@@ -222,7 +490,8 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
   const [isDictating, setIsDictating] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
-  const [generatedAudio, setGeneratedAudio] = useState<{ blob: Blob; url: string; sourceText: string } | null>(null);
+  const [isPlayingStream, setIsPlayingStream] = useState(false);
+  const [generatedAudio, setGeneratedAudio] = useState<{ blob: Blob; url: string; sourceText: string; autoPlay?: boolean } | null>(null);
   const [toolError, setToolError] = useState('');
   const [needsSessionRefresh, setNeedsSessionRefresh] = useState(false);
   const [speechLanguage, setSpeechLanguage] = useState<string>(readStoredSpeechLang);
@@ -231,6 +500,7 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const speechLangRef = useRef<string>(speechLanguage);
+  const ttsStreamCtrlRef = useRef<StreamingTtsController | null>(null);
 
   useEffect(() => {
     speechLangRef.current = speechLanguage;
@@ -244,6 +514,7 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
     window.addEventListener(STT_LANG_EVENT, onLangChanged);
     return () => {
       window.removeEventListener(STT_LANG_EVENT, onLangChanged);
+      ttsStreamCtrlRef.current?.stop();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((tr) => tr.stop());
       }
@@ -403,6 +674,13 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
       handleLockedClick();
       return;
     }
+    if (isSynthesizing || isPlayingStream) {
+      ttsStreamCtrlRef.current?.stop();
+      ttsStreamCtrlRef.current = null;
+      setIsSynthesizing(false);
+      setIsPlayingStream(false);
+      return;
+    }
     if (!stripTokensForSpeech(text)) {
       setNeedsSessionRefresh(false);
       setToolError(t.typeTextFirstForVoice || 'Write text first to convert to voice.');
@@ -410,16 +688,32 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
     }
     setToolError('');
     setNeedsSessionRefresh(false);
+    setGeneratedAudio(null);
     setIsSynthesizing(true);
     try {
-      const idToken = await getValidIdToken(true);
-      if (!idToken) {
-        setNeedsSessionRefresh(true);
-        throw new Error('Please sign in once to refresh your session for Text → Voice.');
-      }
-      const result = await synthesizeSpeechWithVerifiedGemini(text, idToken);
-      setGeneratedAudio({ blob: result.blob, url: result.url, sourceText: text });
+      const ctrl = startStreamingSpeechWithVerifiedGemini(
+        text,
+        () => getValidIdToken(true),
+        {
+          onPlaybackStart: () => {
+            setIsSynthesizing(false);
+            setIsPlayingStream(true);
+          },
+          onPlaybackEnd: () => {
+            setIsPlayingStream(false);
+          },
+        }
+      );
+      ttsStreamCtrlRef.current = ctrl;
+      const result = await ctrl.promise;
+      setGeneratedAudio({
+        blob: result.blob,
+        url: result.url,
+        sourceText: text,
+        autoPlay: result.cached,
+      });
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       if (err?.status === 401) {
         setNeedsSessionRefresh(true);
       }
@@ -532,16 +826,23 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
         <button
           type="button"
           onClick={handleTextToVoice}
-          disabled={isSynthesizing}
           className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold border transition ${
-            isVerified
+            isPlayingStream || isSynthesizing
+              ? 'bg-emerald-600 text-white border-emerald-600 animate-pulse'
+              : isVerified
               ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50 hover:bg-emerald-100'
               : 'bg-slate-100 dark:bg-slate-800/70 text-slate-400 border-slate-200 dark:border-slate-700'
           }`}
           title={t.textToVoice || 'Text → Voice'}
         >
-          {isSynthesizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
-          <span>{t.textToVoiceShort || 'Text→Voice'}</span>
+          {isSynthesizing ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : isPlayingStream ? (
+            <Square className="w-3.5 h-3.5 fill-current" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5" />
+          )}
+          <span>{isPlayingStream ? t.stopBtn || 'Stop' : t.textToVoiceShort || 'Text→Voice'}</span>
           {!isVerified && <Lock className="w-3 h-3" />}
         </button>
 
@@ -592,10 +893,31 @@ export const PremiumComposerTools: React.FC<PremiumComposerToolsProps> = ({
         </div>
       )}
 
+      {isPlayingStream && !generatedAudio && (
+        <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
+          <span className="flex items-center gap-2">
+            <Volume2 className="w-4 h-4 animate-pulse" />
+            Playing voice...
+          </span>
+          <button
+            type="button"
+            onClick={handleTextToVoice}
+            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+          >
+            {t.stopBtn || 'Stop'}
+          </button>
+        </div>
+      )}
+
       {/* Text-to-Voice preview & optional direct Send */}
       {generatedAudio && (
         <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50">
-          <audio src={generatedAudio.url} controls autoPlay className="h-8 flex-1 min-w-[180px]" />
+          <audio
+            src={generatedAudio.url}
+            controls
+            autoPlay={Boolean(generatedAudio.autoPlay)}
+            className="h-8 flex-1 min-w-[180px]"
+          />
           {onSendGeneratedVoice && (
             <button
               type="button"
@@ -766,11 +1088,13 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
   const t = TRANSLATIONS[effectiveLang] || TRANSLATIONS.en;
 
   const [loading, setLoading] = useState(false);
+  const [isPlayingStream, setIsPlayingStream] = useState(false);
   const [transcript, setTranscript] = useState('');
-  const [ttsUrl, setTtsUrl] = useState('');
+  const [ttsState, setTtsState] = useState<{ url: string; autoPlay: boolean } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [speechLanguage, setSpeechLanguage] = useState<string>(readStoredSpeechLang);
+  const ttsStreamCtrlRef = useRef<StreamingTtsController | null>(null);
 
   useEffect(() => {
     const onLangChanged = (ev: Event) => {
@@ -778,7 +1102,10 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
       if (typeof next === 'string') setSpeechLanguage(next);
     };
     window.addEventListener(STT_LANG_EVENT, onLangChanged);
-    return () => window.removeEventListener(STT_LANG_EVENT, onLangChanged);
+    return () => {
+      window.removeEventListener(STT_LANG_EVENT, onLangChanged);
+      ttsStreamCtrlRef.current?.stop();
+    };
   }, []);
 
   if (mode === 'tts' && !stripTokensForSpeech(text)) return null;
@@ -792,23 +1119,47 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
       return;
     }
 
+    if (mode === 'tts' && (loading || isPlayingStream)) {
+      ttsStreamCtrlRef.current?.stop();
+      ttsStreamCtrlRef.current = null;
+      setLoading(false);
+      setIsPlayingStream(false);
+      return;
+    }
+
     setErrorMsg('');
     setNeedsRefresh(false);
     setLoading(true);
     try {
-      const idToken = await getValidIdToken(true);
-      if (!idToken) {
-        setNeedsRefresh(true);
-        throw new Error('Sign in once to refresh your session.');
-      }
       if (mode === 'tts') {
-        const res = await synthesizeSpeechWithVerifiedGemini(text || '', idToken);
-        setTtsUrl(res.url);
+        setTtsState(null);
+        const ctrl = startStreamingSpeechWithVerifiedGemini(
+          text || '',
+          () => getValidIdToken(true),
+          {
+            onPlaybackStart: () => {
+              setLoading(false);
+              setIsPlayingStream(true);
+            },
+            onPlaybackEnd: () => {
+              setIsPlayingStream(false);
+            },
+          }
+        );
+        ttsStreamCtrlRef.current = ctrl;
+        const res = await ctrl.promise;
+        setTtsState({ url: res.url, autoPlay: res.cached });
       } else if (audioUrl) {
+        const idToken = await getValidIdToken(true);
+        if (!idToken) {
+          setNeedsRefresh(true);
+          throw new Error('Sign in once to refresh your session.');
+        }
         const out = await transcribeAudioWithVerifiedGemini(audioUrl, idToken, speechLanguage);
         setTranscript(out || '(No speech detected)');
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       if (err?.status === 401) {
         setNeedsRefresh(true);
       }
@@ -824,9 +1175,11 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         <button
           type="button"
           onClick={handleAction}
-          disabled={loading}
+          disabled={mode === 'stt' && loading}
           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-            onDarkBubble
+            isPlayingStream
+              ? 'bg-emerald-600 text-white'
+              : onDarkBubble
               ? 'bg-white/15 hover:bg-white/25 text-white'
               : isVerified
               ? 'bg-slate-100 dark:bg-[#231d3d] hover:bg-slate-200 dark:hover:bg-[#2d2550] text-slate-700 dark:text-slate-200'
@@ -835,12 +1188,20 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         >
           {loading ? (
             <Loader2 className="w-3 h-3 animate-spin" />
+          ) : isPlayingStream ? (
+            <Square className="w-3 h-3 fill-current" />
           ) : mode === 'tts' ? (
             <Volume2 className="w-3 h-3" />
           ) : (
             <FileText className="w-3 h-3" />
           )}
-          <span>{mode === 'tts' ? t.textToVoiceShort || 'Voice' : t.voiceToTextShort || 'Text'}</span>
+          <span>
+            {mode === 'tts'
+              ? isPlayingStream
+                ? t.stopBtn || 'Stop'
+                : t.textToVoiceShort || 'Voice'
+              : t.voiceToTextShort || 'Text'}
+          </span>
           {!isVerified && <Lock className="w-2.5 h-2.5" />}
         </button>
 
@@ -870,8 +1231,8 @@ export const MessageVoiceTextAction: React.FC<MessageVoiceTextActionProps> = ({
         )}
       </div>
 
-      {ttsUrl && (
-        <audio src={ttsUrl} controls autoPlay className="h-7 w-full max-w-[240px] mt-1" />
+      {ttsState && (
+        <audio src={ttsState.url} controls autoPlay={ttsState.autoPlay} className="h-7 w-full max-w-[240px] mt-1" />
       )}
 
       {transcript && (

@@ -4,7 +4,11 @@ import { useLanguage } from '../../context/LanguageContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { doc, setDoc, writeBatch } from 'firebase/firestore';
 import { compressImage, processPostVideoFile } from '../../lib/mediaCompression';
-import { dispatchMentionNotifications } from '../../lib/socialHelpers';
+import {
+  dispatchMentionNotifications,
+  countWords,
+  NON_VERIFIED_POST_MAX_WORDS,
+} from '../../lib/socialHelpers';
 import { Post, MediaType, AudienceVisibility } from '../../types';
 import { AudienceSelector } from '../common/AudienceSelector';
 import { PremiumComposerTools } from '../common/VoiceTextTools';
@@ -51,6 +55,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   useBackHandler(isOpen, onClose);
   const isVerified = isUserGoldVerified(userProfile?.userId);
   const [content, setContent] = useState('');
+  const wordCount = countWords(content);
+  const exceedsWordLimit = !isVerified && wordCount > NON_VERIFIED_POST_MAX_WORDS;
   const [textColor, setTextColor] = useState<string>('default');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState<string>('');
@@ -187,6 +193,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       (mediaType === 'image' && photos.length > 0) || (mediaType === 'video' && Boolean(mediaUrl));
     if (!content.trim() && !hasMedia) {
       setErrorMsg('Please write a message or attach a photo/video');
+      return;
+    }
+
+    if (exceedsWordLimit) {
+      setErrorMsg(
+        `Non-verified accounts can post up to ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words. Your post has ${wordCount.toLocaleString()} words. Upgrade to Verified for unlimited words.`
+      );
       return;
     }
 
@@ -355,9 +368,27 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             onChange={(e) => setContent(e.target.value)}
             placeholder="Write a post, @mention someone, or attach up to 200 photos / video..."
             rows={4}
-            maxLength={2000}
             className="w-full text-base bg-transparent border-0 focus:ring-0 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none outline-none leading-relaxed"
           />
+
+          <div className="flex items-center justify-between text-[11px] font-semibold px-1">
+            <span
+              className={
+                exceedsWordLimit
+                  ? 'text-rose-500 font-bold'
+                  : 'text-slate-400 dark:text-slate-500'
+              }
+            >
+              {isVerified
+                ? `${wordCount.toLocaleString()} ${wordCount === 1 ? 'word' : 'words'} · Unlimited`
+                : `${wordCount.toLocaleString()} / ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words`}
+            </span>
+            {exceedsWordLimit && (
+              <span className="text-rose-500 font-bold">
+                Verify account for unlimited words
+              </span>
+            )}
+          </div>
 
           {/* Live Rich Preview for Verified 50 Colors / Inline Emojis / Stickers */}
           {isVerified &&
@@ -569,7 +600,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
           <button
             onClick={handleCreatePost}
-            disabled={isPosting || isCompressing || !hasContentOrMedia}
+            disabled={isPosting || isCompressing || !hasContentOrMedia || exceedsWordLimit}
             className="flex items-center gap-2 px-6 py-2.5 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-[#7560DF]/25 hover:shadow-lg transition-all"
           >
             {isPosting ? (

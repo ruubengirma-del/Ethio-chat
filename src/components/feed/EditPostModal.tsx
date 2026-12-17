@@ -20,6 +20,8 @@ import {
 import {
   dispatchMentionNotifications,
   extractMentionUsernames,
+  countWords,
+  NON_VERIFIED_POST_MAX_WORDS,
 } from '../../lib/socialHelpers';
 import { AudienceSelector } from '../common/AudienceSelector';
 import { PremiumComposerTools } from '../common/VoiceTextTools';
@@ -61,6 +63,8 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
   const isVerified = isUserGoldVerified(userProfile?.userId);
 
   const [content, setContent] = useState('');
+  const wordCount = countWords(content);
+  const exceedsWordLimit = !isVerified && wordCount > NON_VERIFIED_POST_MAX_WORDS;
   const [textColor, setTextColor] = useState<string>('default');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState('');
@@ -231,6 +235,13 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
       return;
     }
 
+    if (exceedsWordLimit) {
+      setErrorMsg(
+        `Non-verified accounts can post up to ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words. Your post has ${wordCount.toLocaleString()} words. Upgrade to Verified for unlimited words.`
+      );
+      return;
+    }
+
     setIsSaving(true);
     setErrorMsg(null);
     const now = new Date().toISOString();
@@ -362,9 +373,27 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
             onChange={(e) => setContent(e.target.value)}
             placeholder="Update your post text..."
             rows={4}
-            maxLength={2000}
             className="w-full text-base bg-slate-50/70 dark:bg-[#201c38] rounded-2xl p-3.5 border border-slate-200/80 dark:border-purple-900/40 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none outline-none focus:ring-2 focus:ring-[#7560DF]"
           />
+
+          <div className="flex items-center justify-between text-[11px] font-semibold px-1">
+            <span
+              className={
+                exceedsWordLimit
+                  ? 'text-rose-500 font-bold'
+                  : 'text-slate-400 dark:text-slate-500'
+              }
+            >
+              {isVerified
+                ? `${wordCount.toLocaleString()} ${wordCount === 1 ? 'word' : 'words'} · Unlimited`
+                : `${wordCount.toLocaleString()} / ${NON_VERIFIED_POST_MAX_WORDS.toLocaleString()} words`}
+            </span>
+            {exceedsWordLimit && (
+              <span className="text-rose-500 font-bold">
+                Verify account for unlimited words
+              </span>
+            )}
+          </div>
 
           {isVerified &&
             content.trim() &&
@@ -538,7 +567,7 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
 
           <button
             type="button"
-            disabled={isSaving || isCompressing || isLoadingPhotos}
+            disabled={isSaving || isCompressing || isLoadingPhotos || exceedsWordLimit}
             onClick={handleSaveChanges}
             className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-[#7560DF]/25"
           >

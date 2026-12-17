@@ -65,7 +65,7 @@ service cloud.firestore {
         data.authorId is string && data.authorId.size() <= 128 &&
         data.authorUsername is string && data.authorUsername.size() <= 50 &&
         data.authorDisplayName is string && data.authorDisplayName.size() <= 100 &&
-        data.content is string && data.content.size() <= 2000 &&
+        data.content is string && data.content.size() <= 700000 &&
         (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32)) &&
         data.mediaType in ['none', 'image', 'video'];
     }
@@ -685,8 +685,10 @@ service cloud.firestore {
     match /posts/{postId} {
       allow read: if true;
       allow create: if isValidId(postId) && isValidPost(incoming()) && incoming().postId == postId &&
+        (incoming().content.size() <= 45000 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
         (!('textColor' in incoming()) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
       allow update: if isValidId(postId) && isValidPost(incoming()) &&
+        (incoming().content.size() <= 45000 || (isSignedIn() && hasActiveSubscription(request.auth.uid))) &&
         (!incoming().diff(resource.data).affectedKeys().hasAny(['textColor']) || incoming().textColor == 'default' || (isSignedIn() && hasActiveSubscription(request.auth.uid)));
       allow delete: if isValidId(postId);
 

@@ -990,16 +990,13 @@ const MainAppContent: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-[100dvh] w-full bg-[#0d0b18] text-white flex flex-col items-center justify-center gap-4 p-6">
+      <div className="min-h-[100dvh] w-full bg-white dark:bg-[#0d0b18] text-slate-900 dark:text-white flex flex-col items-center justify-center gap-3.5 p-6">
         <img
-          src="/assets/aistudio/20261111_152710_57efcc53.png"
+          src="/pwa-192x192.png"
           alt="Ethio Chat"
-          className="w-20 h-20 rounded-3xl shadow-2xl shadow-[#7560DF]/35 object-cover"
+          className="w-[72px] h-[72px] rounded-[20px] shadow-[0_12px_32px_rgba(117,96,223,0.35)] object-cover"
         />
-        <div className="text-center space-y-1">
-          <h1 className="text-xl font-black tracking-tight">Ethio Chat</h1>
-          <p className="text-xs text-[#B09EFC]/80">Loading...</p>
-        </div>
+        <h1 className="text-[20px] font-extrabold tracking-tight">Ethio Chat</h1>
         <div className="w-7 h-7 rounded-full border-[3px] border-[#7560DF]/30 border-t-[#7560DF] animate-spin" />
       </div>
     );

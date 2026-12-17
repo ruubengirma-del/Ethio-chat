@@ -8,8 +8,31 @@
     <meta name="theme-color" content="#0d0b18" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-touch-fullscreen" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Ethio Chat" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="msapplication-TileColor" content="#0d0b18" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('ethio_chat_theme');
+          var isDark = saved
+            ? saved === 'dark'
+            : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var root = document.documentElement;
+          if (isDark) {
+            root.classList.add('dark');
+            root.style.colorScheme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+          }
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#0d0b18' : '#ffffff');
+        } catch (e) {}
+      })();
+    </script>
     
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
@@ -23,14 +46,21 @@
     
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Cabin:wght@400;500;600;700&family=Comfortaa:wght@400;600;700&family=Crimson+Pro:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=EB+Garamond:wght@400;500;600;700&family=Figtree:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Josefin+Sans:wght@400;500;600;700&family=Lato:wght@400;700&family=Lexend:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@400;500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&family=Open+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700;800&family=Quicksand:wght@500;600;700&family=Raleway:wght@400;500;600;700&family=Roboto:wght@400;500;700&family=Rubik:wght@400;500;600;700&family=Sora:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Ubuntu:wght@400;500;700&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Cabin:wght@400;500;600;700&family=Comfortaa:wght@400;600;700&family=Crimson+Pro:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=EB+Garamond:wght@400;500;600;700&family=Figtree:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Josefin+Sans:wght@400;500;600;700&family=Lato:wght@400;700&family=Lexend:wght@400;500;600;700&family=Lora:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@400;500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&family=Open+Sans:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700;800&family=Quicksand:wght@500;600;700&family=Raleway:wght@400;500;600;700&family=Roboto:wght@400;500;700&family=Rubik:wght@400;500;600;700&family=Sora:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Ubuntu:wght@400;500;700&family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript>
+      <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Ethiopic:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    </noscript>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <style>@keyframes ec-spin{to{transform:rotate(360deg)}}</style>
+    <style>
+      @keyframes ec-spin{to{transform:rotate(360deg)}}
+      #ec-splash{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#ffffff;color:#0f172a;font-family:system-ui,-apple-system,sans-serif;gap:14px}
+      html.dark #ec-splash{background:#0d0b18;color:#ffffff}
+    </style>
   </head>
-  <body class="bg-slate-50 dark:bg-[#0d0b18] text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-[#7560DF]/20 selection:text-[#7560DF]">
+  <body class="bg-white dark:bg-[#0d0b18] text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-[#7560DF]/20 selection:text-[#7560DF]">
     <div id="root">
-      <div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0d0b18;color:#fff;font-family:system-ui,-apple-system,sans-serif;gap:14px;">
-        <img src="/pwa-192x192.png" alt="Ethio Chat" style="width:72px;height:72px;border-radius:20px;box-shadow:0 12px 32px rgba(117,96,223,0.35);" />
+      <div id="ec-splash">
+        <img src="/pwa-192x192.png" alt="Ethio Chat" style="width:72px;height:72px;border-radius:20px;box-shadow:0 12px 32px rgba(117,96,223,0.35);object-fit:cover;" />
         <div style="font-size:20px;font-weight:800;letter-spacing:-0.02em;">Ethio Chat</div>
         <div style="width:28px;height:28px;border:3px solid rgba(117,96,223,0.28);border-top-color:#7560DF;border-radius:9999px;animation:ec-spin 0.8s linear infinite;"></div>
       </div>

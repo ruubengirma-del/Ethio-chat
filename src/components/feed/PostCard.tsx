@@ -86,6 +86,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [isDownloading, setIsDownloading] = useState(false);
   const [videoError, setVideoError] = useState(false);
   const [videoRetryTick, setVideoRetryTick] = useState(0);
+  const [isTextExpanded, setIsTextExpanded] = useState(false);
 
   // Facebook-style Likes Modal
   const [showLikesModal, setShowLikesModal] = useState(false);
@@ -566,9 +567,35 @@ export const PostCard: React.FC<PostCardProps> = ({
         {/* Post Text Body + Verified TTS Listen */}
         {post.content && (
           <div className="px-5 pb-3.5 space-y-1.5">
-            <div className="text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap">
-              <PremiumRichText text={post.content} textColor={post.textColor} />
-            </div>
+            {(() => {
+              const isLongPost = post.content.length > 700;
+              let displayContent = post.content;
+              if (isLongPost && !isTextExpanded) {
+                let cut = 700;
+                const openIdx = post.content.lastIndexOf('[[', cut);
+                const closeIdx = openIdx !== -1 ? post.content.indexOf(']]', openIdx) : -1;
+                if (openIdx !== -1 && openIdx < cut && (closeIdx === -1 || closeIdx >= cut)) {
+                  cut = closeIdx !== -1 ? closeIdx + 2 : openIdx;
+                }
+                displayContent = `${post.content.slice(0, cut).trimEnd()}...`;
+              }
+              return (
+                <>
+                  <div className="text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap">
+                    <PremiumRichText text={displayContent} textColor={post.textColor} />
+                  </div>
+                  {isLongPost && (
+                    <button
+                      type="button"
+                      onClick={() => setIsTextExpanded((prev) => !prev)}
+                      className="text-xs font-bold text-[#7560DF] hover:text-[#624ec7] dark:text-[#B09EFC] transition-colors"
+                    >
+                      {isTextExpanded ? 'Show less' : 'Read more'}
+                    </button>
+                  )}
+                </>
+              );
+            })()}
             <MessageVoiceTextAction mode="tts" text={post.content} />
           </div>
         )}

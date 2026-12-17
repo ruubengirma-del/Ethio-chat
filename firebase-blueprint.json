@@ -76,7 +76,7 @@
         "authorUsername": { "type": "string", "maxLength": 50, "description": "Author username" },
         "authorDisplayName": { "type": "string", "maxLength": 100, "description": "Author name" },
         "authorPhotoURL": { "type": "string", "maxLength": 500000, "description": "Author photo" },
-        "content": { "type": "string", "maxLength": 2000, "description": "Text content of post" },
+        "content": { "type": "string", "maxLength": 700000, "description": "Text content of post (up to 3,000 words for non-verified, unlimited for verified)" },
         "textColor": { "type": "string", "maxLength": 32, "description": "Verified-exclusive post text color/gradient ID (nc_01..nc_50 or default)" },
         "mediaUrl": { "type": "string", "maxLength": 2000000, "description": "Compressed media data or URL" },
         "mediaType": { "type": "string", "enum": ["none", "image", "video"], "description": "Media type" },

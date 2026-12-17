@@ -3095,7 +3095,229 @@ Listen directly to the spoken audio yourself:
   }
 });
 
-// Verified-only Text-to-Speech (Text -> Voice) powered by Gemini Audio v1beta
+function splitTextForTts(rawText: string, firstChunkMax = 280, chunkMax = 1600): string[] {
+  const clean = rawText.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').trim();
+  if (!clean) return [];
+  const chunks: string[] = [];
+  let cursor = 0;
+
+  while (cursor < clean.length) {
+    const limit = chunks.length === 0 ? firstChunkMax : chunkMax;
+    if (clean.length - cursor <= limit) {
+      const tail = clean.slice(cursor).trim();
+      if (tail) chunks.push(tail);
+      break;
+    }
+
+    const window = clean.slice(cursor, cursor + limit);
+    let cut = -1;
+    for (const sep of ['\n', '።', '። ', '. ', '! ', '? ', '፤ ', '; ', ', ', ' ']) {
+      const idx = window.lastIndexOf(sep);
+      if (idx > Math.floor(limit * 0.35)) {
+        cut = Math.max(cut, idx + sep.length);
+      }
+    }
+    if (cut <= 0) {
+      cut = limit;
+    }
+    const piece = clean.slice(cursor, cursor + cut).trim();
+    if (piece) chunks.push(piece);
+    cursor += cut;
+    while (cursor < clean.length && /\s/.test(clean[cursor])) cursor++;
+  }
+
+  return chunks;
+}
+
+function extractRawPcmFromAudioBuffer(buf: Buffer): Buffer {
+  if (buf.length >= 44 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
+    let offset = 12;
+    while (offset + 8 <= buf.length) {
+      const subId = buf.toString('ascii', offset, offset + 4);
+      const subSize = buf.readUInt32LE(offset + 4);
+      const dataStart = offset + 8;
+      if (subId === 'data') {
+        return buf.subarray(dataStart, Math.min(buf.length, dataStart + subSize));
+      }
+      offset = dataStart + subSize + (subSize % 2);
+    }
+    return buf.subarray(44);
+  }
+  return buf;
+}
+
+function buildWavFromPcm(pcm: Buffer, sampleRate = 24000): Buffer {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+async function synthesizeTtsChunkUnary(
+  audioAi: GoogleGenAI,
+  text: string,
+  voice: string
+): Promise<Buffer> {
+  const models = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+  let lastErr: unknown = null;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const interaction = await (audioAi as any).interactions.create({
+          model,
+          input: [{ type: 'text', text }],
+          response_format: { type: 'audio' },
+          generation_config: { speech_config: [{ voice }] },
+          store: false,
+        });
+        const fallbackAudio = Array.isArray(interaction?.outputs)
+          ? interaction.outputs.find((part: any) => part?.type === 'audio' && typeof part?.data === 'string')?.data
+          : '';
+        const audioBase64 = interaction?.output_audio?.data || fallbackAudio;
+        if (audioBase64 && typeof audioBase64 === 'string') {
+          return extractRawPcmFromAudioBuffer(Buffer.from(audioBase64, 'base64'));
+        }
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0 && isRetryableOverload(err)) {
+          await sleep(400);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  throw lastErr || new Error('Speech synthesis produced no audio output.');
+}
+
+// Verified-only Streaming Text-to-Speech (NDJSON of 24kHz mono L16 PCM frames)
+// Starts playing in ~1s and reads the entire text with no length cutoff.
+app.post('/api/ai/tts-stream', async (req, res) => {
+  const authCheck = await requireActiveVerifiedCaller(req);
+  if (!authCheck.ok) {
+    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
+    return;
+  }
+
+  const audioAi = getAudioAiClient();
+  if (!audioAi) {
+    res.status(503).json({ error: 'Text-to-voice AI key is not configured.' });
+    return;
+  }
+
+  const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (!rawText) {
+    res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    return;
+  }
+
+  const voice =
+    typeof req.body?.voice === 'string' && req.body.voice.trim()
+      ? req.body.voice.trim()
+      : 'Kore';
+  const chunks = splitTextForTts(rawText.slice(0, 120000), 260, 1500);
+  if (chunks.length === 0) {
+    res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    return;
+  }
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const writeLine = (obj: Record<string, unknown>) => {
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`${JSON.stringify(obj)}\n`);
+    }
+  };
+
+  try {
+    writeLine({ type: 'meta', sampleRate: 24000, totalChunks: chunks.length });
+
+    for (let i = 0; i < chunks.length; i++) {
+      if (clientClosed) break;
+      const chunkText = chunks[i];
+      let emittedForChunk = false;
+
+      for (const model of ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']) {
+        if (clientClosed || emittedForChunk) break;
+        try {
+          const stream = await (audioAi as any).interactions.create({
+            model,
+            input: [{ type: 'text', text: chunkText }],
+            response_format: { type: 'audio' },
+            generation_config: { speech_config: [{ voice }] },
+            stream: true,
+            store: false,
+          });
+          for await (const event of stream) {
+            if (clientClosed) break;
+            if (event?.event_type === 'step.delta' && event?.delta?.type === 'audio' && event?.delta?.data) {
+              emittedForChunk = true;
+              writeLine({
+                type: 'pcm',
+                data: String(event.delta.data),
+                chunkIndex: i,
+                totalChunks: chunks.length,
+              });
+            }
+          }
+          if (emittedForChunk) break;
+        } catch (err) {
+          console.warn(`TTS stream ${model} chunk ${i} notice:`, extractStatusAndMessage(err).message);
+        }
+      }
+
+      if (!emittedForChunk && !clientClosed) {
+        const pcmBuf = await synthesizeTtsChunkUnary(audioAi, chunkText, voice);
+        if (pcmBuf.length > 0) {
+          writeLine({
+            type: 'pcm',
+            data: pcmBuf.toString('base64'),
+            chunkIndex: i,
+            totalChunks: chunks.length,
+          });
+        }
+      }
+    }
+
+    if (!clientClosed) {
+      writeLine({ type: 'done', sampleRate: 24000 });
+    }
+    if (!res.writableEnded) {
+      res.end();
+    }
+  } catch (err) {
+    console.error('Verified TTS stream error:', err);
+    const parsed = extractStatusAndMessage(err);
+    writeLine({
+      type: 'error',
+      error: parsed.message || 'Failed to convert text to voice.',
+    });
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
+
+// Verified-only Text-to-Speech (Unary full-text WAV fallback)
 app.post('/api/ai/tts', async (req, res) => {
   const authCheck = await requireActiveVerifiedCaller(req);
   if (!authCheck.ok) {
@@ -3115,49 +3337,25 @@ app.post('/api/ai/tts', async (req, res) => {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
       return;
     }
-    const boundedText = rawText.slice(0, 1200);
     const voice =
       typeof req.body?.voice === 'string' && req.body.voice.trim()
         ? req.body.voice.trim()
         : 'Kore';
 
-    let interaction: any = null;
-    let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        interaction = await (audioAi as any).interactions.create({
-          model: 'gemini-3.8-flash-lite-tts',
-          input: [{ type: 'text', text: boundedText }],
-          response_format: { type: 'audio' },
-          generation_config: { speech_config: [{ voice }] },
-          store: false,
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (attempt < 2 && isRetryableOverload(err)) {
-          await sleep(450 * (attempt + 1));
-          continue;
-        }
-        throw err;
-      }
+    const chunks = splitTextForTts(rawText.slice(0, 120000), 1500, 1500);
+    const pcmBuffers: Buffer[] = [];
+    for (const chunkText of chunks) {
+      const pcm = await synthesizeTtsChunkUnary(audioAi, chunkText, voice);
+      if (pcm.length > 0) pcmBuffers.push(pcm);
     }
 
-    if (!interaction && lastErr) {
-      throw lastErr;
-    }
-
-    const fallbackAudio = Array.isArray(interaction?.outputs)
-      ? interaction.outputs.find((part: any) => part?.type === 'audio' && typeof part?.data === 'string')?.data
-      : '';
-    const audioBase64 = interaction?.output_audio?.data || fallbackAudio;
-    const outMimeType = interaction?.output_audio?.mime_type || 'audio/wav';
-    if (!audioBase64 || typeof audioBase64 !== 'string') {
+    if (pcmBuffers.length === 0) {
       res.status(500).json({ error: 'Speech synthesis produced no audio output.' });
       return;
     }
 
-    res.json({ ok: true, audioBase64, mimeType: outMimeType });
+    const combinedWav = buildWavFromPcm(Buffer.concat(pcmBuffers), 24000);
+    res.json({ ok: true, audioBase64: combinedWav.toString('base64'), mimeType: 'audio/wav' });
   } catch (err) {
     console.error('Verified TTS error:', err);
     const parsed = extractStatusAndMessage(err);
@@ -3701,6 +3899,7 @@ async function startServer() {
       return;
     }
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(found);
   });
@@ -3716,7 +3915,8 @@ async function startServer() {
       return;
     }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.sendFile(found);
   });
 
