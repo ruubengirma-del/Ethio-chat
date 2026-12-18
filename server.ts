@@ -2982,20 +2982,29 @@ const VERIFIED_CACHE_FILE = path.resolve(process.cwd(), 'uploads', '.verified-su
 const VERIFIED_HMAC_FILE = path.resolve(process.cwd(), 'uploads', '.verified-hmac-secret');
 
 function loadOrCreateVerifiedHmacSecret(): string {
+  const envSecret = String(process.env.VERIFIED_HMAC_SECRET || '').trim();
+  if (envSecret.length >= 32) return envSecret;
+  // Deterministic across ephemeral container restarts (e.g., Render) so cached X-Verified-Proof tokens stay valid
+  return crypto
+    .createHash('sha256')
+    .update(`${firebaseProjectId}:${firestoreDatabaseId}:${firebaseApiKey || 'default'}:ethio-chat-verified-v1`)
+    .digest('hex');
+}
+
+function loadLegacyDiskHmacSecret(): string {
   try {
     if (fs.existsSync(VERIFIED_HMAC_FILE)) {
       const existing = fs.readFileSync(VERIFIED_HMAC_FILE, 'utf8').trim();
       if (existing.length >= 32) return existing;
     }
-    const created = crypto.randomBytes(32).toString('hex');
-    fs.writeFileSync(VERIFIED_HMAC_FILE, created, { mode: 0o600 });
-    return created;
   } catch {
-    return crypto.createHash('sha256').update(`${firebaseProjectId}:${firestoreDatabaseId}:ethio-chat-verified`).digest('hex');
+    // ignore
   }
+  return '';
 }
 
 const VERIFIED_HMAC_SECRET = loadOrCreateVerifiedHmacSecret();
+const LEGACY_VERIFIED_HMAC_SECRET = loadLegacyDiskHmacSecret();
 
 function loadVerifiedSubCacheFromDisk(): Map<string, CachedVerifiedSubscription> {
   const map = new Map<string, CachedVerifiedSubscription>();
@@ -3067,13 +3076,17 @@ function verifyVerifiedProofToken(token: string, expectedUid: string): { valid: 
     const parts = clean.split('.');
     if (parts.length !== 2) return { valid: false, expiresAtMs: 0 };
     const [payloadB64, sigB64] = parts;
-    const expectedSig = crypto
-      .createHmac('sha256', VERIFIED_HMAC_SECRET)
-      .update(payloadB64)
-      .digest('base64url');
-    const a = Buffer.from(sigB64);
-    const b = Buffer.from(expectedSig);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    const secrets = [VERIFIED_HMAC_SECRET];
+    if (LEGACY_VERIFIED_HMAC_SECRET && LEGACY_VERIFIED_HMAC_SECRET !== VERIFIED_HMAC_SECRET) {
+      secrets.push(LEGACY_VERIFIED_HMAC_SECRET);
+    }
+    const sigBuf = Buffer.from(sigB64);
+    const matched = secrets.some((secret) => {
+      const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url');
+      const expectedBuf = Buffer.from(expectedSig);
+      return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+    });
+    if (!matched) {
       return { valid: false, expiresAtMs: 0 };
     }
     const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
@@ -3267,6 +3280,18 @@ async function checkActiveVerifiedSubscriptionForUid(
       error: messages?.required || 'An active Verified subscription is required to use this feature.',
     };
   }
+  // Trust a valid, unexpired server-signed proof token before burning a Firestore read
+  if (proofToken) {
+    const preVerified = verifyVerifiedProofToken(proofToken, uid);
+    if (preVerified.valid) {
+      setCachedVerifiedSubscription(uid, {
+        active: true,
+        expiresAtMs: preVerified.expiresAtMs,
+        checkedAt: now,
+      });
+      return { ok: true, expiresAtMs: preVerified.expiresAtMs };
+    }
+  }
 
   const lookup = await fetchSubscriptionFieldsForVerifiedUid(uid, idToken);
 
@@ -3367,11 +3392,20 @@ async function requireActiveVerifiedCaller(
   req: express.Request
 ): Promise<
   | { ok: true; uid: string; email: string; idToken: string }
-  | { ok: false; status: number; error: string; code?: string }
+  | { ok: false; status: number; error: string; code?: string; uid?: string; email?: string; idToken?: string }
 > {
   const verified = await verifySubscriptionCaller(req);
   if (!verified.ok) {
     return { ok: false, status: verified.status, error: verified.error };
+  }
+
+  const normalizedEmail = String(verified.email || '').trim().toLowerCase();
+  if (
+    normalizedEmail &&
+    (normalizedEmail === SUBSCRIPTION_OWNER_EMAIL ||
+      normalizedEmail === SUBSCRIPTION_DEFAULT_ADMIN_EMAIL)
+  ) {
+    return { ok: true, uid: verified.uid, email: verified.email, idToken: verified.idToken };
   }
 
   const proofHeader = String(req.headers['x-verified-proof'] || req.body?.verifiedProof || '').trim();
@@ -3382,10 +3416,34 @@ async function requireActiveVerifiedCaller(
     proofHeader || undefined
   );
   if (!subCheck.ok) {
-    return subCheck;
+    return {
+      ...subCheck,
+      uid: verified.uid,
+      email: verified.email,
+      idToken: verified.idToken,
+    };
   }
 
   return { ok: true, uid: verified.uid, email: verified.email, idToken: verified.idToken };
+}
+
+// Per-user rate limit applied strictly when Firestore daily read quota is exhausted on TTS routes
+const ttsQuotaFallbackUsage = new Map<string, { count: number; resetAtMs: number }>();
+const TTS_QUOTA_FALLBACK_WINDOW_MS = 10 * 60 * 1000;
+const TTS_QUOTA_FALLBACK_MAX_PER_WINDOW = 20;
+
+function allowTtsDuringFirestoreQuotaExhaustion(uid: string): boolean {
+  const now = Date.now();
+  const entry = ttsQuotaFallbackUsage.get(uid);
+  if (!entry || now >= entry.resetAtMs) {
+    ttsQuotaFallbackUsage.set(uid, { count: 1, resetAtMs: now + TTS_QUOTA_FALLBACK_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= TTS_QUOTA_FALLBACK_MAX_PER_WINDOW) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
 }
 
 app.post('/api/subscription/verified-token', async (req, res) => {
@@ -3791,8 +3849,16 @@ async function synthesizeTtsChunkUnary(
 app.post('/api/ai/tts-stream', async (req, res) => {
   const authCheck = await requireActiveVerifiedCaller(req);
   if (!authCheck.ok) {
-    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
-    return;
+    if (
+      authCheck.code === 'FIRESTORE_QUOTA_EXCEEDED' &&
+      authCheck.uid &&
+      allowTtsDuringFirestoreQuotaExhaustion(authCheck.uid)
+    ) {
+      // Allow authenticated TTS playback during temporary Firestore daily read quota exhaustion
+    } else {
+      res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
+      return;
+    }
   }
 
   const audioAi = getAudioAiClient();
@@ -3908,8 +3974,16 @@ app.post('/api/ai/tts-stream', async (req, res) => {
 app.post('/api/ai/tts', async (req, res) => {
   const authCheck = await requireActiveVerifiedCaller(req);
   if (!authCheck.ok) {
-    res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
-    return;
+    if (
+      authCheck.code === 'FIRESTORE_QUOTA_EXCEEDED' &&
+      authCheck.uid &&
+      allowTtsDuringFirestoreQuotaExhaustion(authCheck.uid)
+    ) {
+      // Allow authenticated TTS playback during temporary Firestore daily read quota exhaustion
+    } else {
+      res.status(authCheck.status).json({ error: authCheck.error, code: authCheck.code });
+      return;
+    }
   }
 
   const audioAi = getAudioAiClient();
