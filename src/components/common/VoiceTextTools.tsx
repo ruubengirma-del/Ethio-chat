@@ -394,6 +394,9 @@ export function startStreamingSpeechWithVerifiedGemini(
 
     const schedulePcm = (bytes: Uint8Array) => {
       if (!audioCtx || stopped || bytes.byteLength === 0) return;
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
       let aligned = bytes;
       if (remainderByte !== null) {
         const merged = new Uint8Array(bytes.byteLength + 1);
@@ -456,28 +459,52 @@ export function startStreamingSpeechWithVerifiedGemini(
       }
     };
 
-    while (!stopped) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      lineBuffer += decoder.decode(value, { stream: true });
-      const lines = lineBuffer.split('\n');
-      lineBuffer = lines.pop() || '';
-      for (const l of lines) {
-        handleLine(l);
+    let streamErr: unknown = null;
+    try {
+      while (!stopped) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        lineBuffer += decoder.decode(value, { stream: true });
+        const lines = lineBuffer.split('\n');
+        lineBuffer = lines.pop() || '';
+        for (const l of lines) {
+          handleLine(l);
+        }
       }
-    }
-    if (lineBuffer.trim()) {
-      handleLine(lineBuffer);
+      if (lineBuffer.trim()) {
+        handleLine(lineBuffer);
+      }
+    } catch (err) {
+      streamErr = err;
     }
 
+    if (stopped) {
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    // Automatic fallback to unary /api/ai/tts if streaming yielded no PCM chunks
     if (pcmChunks.length === 0) {
-      throw new Error('Speech synthesis produced no audio output.');
+      try {
+        const fallback = await synthesizeSpeechWithVerifiedGemini(cleanText, idToken);
+        if (audioCtx) {
+          try {
+            void audioCtx.close();
+          } catch {}
+          audioCtx = null;
+        }
+        callbacks?.onPlaybackEnd?.();
+        return { ...fallback, cached: true };
+      } catch (fallbackErr) {
+        throw fallbackErr || streamErr || new Error('Speech synthesis produced no audio output.');
+      }
     }
 
     const blob = buildWavBlobFromPcmChunks(pcmChunks, sampleRate);
     const entry = cacheTtsEntry(cacheKey, blob);
 
-    if (audioCtx && !stopped) {
+    if (audioCtx && !stopped && startedPlayback) {
       const remainingMs = Math.max(0, (nextStartTime - audioCtx.currentTime) * 1000);
       setTimeout(() => {
         if (!stopped) {
@@ -491,6 +518,12 @@ export function startStreamingSpeechWithVerifiedGemini(
         }
       }, remainingMs + 120);
     } else {
+      if (audioCtx) {
+        try {
+          void audioCtx.close();
+        } catch {}
+        audioCtx = null;
+      }
       callbacks?.onPlaybackEnd?.();
     }
 

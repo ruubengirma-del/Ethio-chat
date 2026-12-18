@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LanguageProvider } from './context/LanguageContext';
@@ -194,6 +194,7 @@ const MainAppContent: React.FC = () => {
   const [isAppLocked, setIsAppLocked] = useState<boolean>(true);
 
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
+  const dismissedCallIdsRef = useRef<Map<string, number>>(new Map());
   const [activeTeamLiveStage, setActiveTeamLiveStage] = useState<{
     team: Team;
     members: TeamMember[];
@@ -409,6 +410,10 @@ const MainAppContent: React.FC = () => {
         const freshCalls: CallSession[] = [];
         snapshot.docs.forEach((d) => {
           const item = d.data() as CallSession;
+          const dismissedAt = dismissedCallIdsRef.current.get(item.callId);
+          if (dismissedAt && now - dismissedAt < 120000) {
+            return;
+          }
           const createdMs = item.createdAt ? new Date(item.createdAt).getTime() : 0;
           if (createdMs > 0 && now - createdMs > 300000) {
             updateDoc(doc(db, 'calls', item.callId), { status: 'ended' }).catch(() => {});
@@ -1317,7 +1322,10 @@ const MainAppContent: React.FC = () => {
         <CallModal
           call={activeCall}
           currentUserId={currentUser.uid}
-          onClose={() => setActiveCall(null)}
+          onClose={() => {
+            dismissedCallIdsRef.current.set(activeCall.callId, Date.now());
+            setActiveCall(null);
+          }}
         />
       )}
 

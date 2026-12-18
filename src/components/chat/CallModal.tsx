@@ -127,6 +127,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const iceRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const endCallHandlerRef = useRef<(status?: 'ended' | 'declined') => void>(() => {});
   const toggleMuteHandlerRef = useRef<() => void>(() => {});
+  const endedRef = useRef<boolean>(false);
   const baseCallRef = useRef<CallSession | null>(liveCall || call);
   baseCallRef.current = liveCall || call;
 
@@ -161,6 +162,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
 
   useEffect(() => {
     setIsMinimized(false);
+    endedRef.current = false;
   }, [callId]);
 
   useBackHandler(Boolean(call && liveCall && !isMinimized), () => {
@@ -594,8 +596,10 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
         const updated = snap.data() as CallSession;
         setLiveCall(updated);
         if (updated.status === 'ended' || updated.status === 'declined') {
+          if (endedRef.current) return;
+          endedRef.current = true;
           cleanupMedia();
-          setTimeout(() => onClose(), 800);
+          setTimeout(() => onClose(), 250);
           return;
         }
         handleRemoteSignalingSnapshot(updated);
@@ -859,15 +863,37 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     }
   };
 
-  const handleEndCall = async (nextStatus: 'ended' | 'declined' = 'ended') => {
-    if (liveCall) {
-      await updateDoc(doc(db, 'calls', liveCall.callId), {
-        status: nextStatus,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {});
-    }
+  const handleEndCall = (nextStatus: 'ended' | 'declined' = 'ended') => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+
+    const targetCall = liveCall || call;
+    const targetCallId = targetCall?.callId || '';
+
+    // Close UI & stop media/sounds IMMEDIATELY so the hang-up button never lags or stalls on slow networks
     cleanupMedia();
     onClose();
+
+    if (targetCallId) {
+      const callRef = doc(db, 'calls', targetCallId);
+      const nowIso = new Date().toISOString();
+      void updateDoc(callRef, {
+        status: nextStatus,
+        updatedAt: nowIso,
+      }).catch(async (err: { code?: string }) => {
+        if (err?.code === 'not-found' && targetCall) {
+          await setDoc(
+            callRef,
+            {
+              ...targetCall,
+              status: nextStatus,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      });
+    }
   };
 
   const toggleMute = async () => {

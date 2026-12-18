@@ -3818,8 +3818,10 @@ app.post('/api/ai/tts-stream', async (req, res) => {
   }
 
   let clientClosed = false;
-  req.on('close', () => {
-    clientClosed = true;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+    }
   });
 
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -4514,12 +4516,12 @@ async function startServer() {
       }
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       res.status(200).send(JSON.stringify(parsed, null, 2));
     } catch {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
       res.sendFile(found, { dotfiles: 'allow' });
     }
   });
