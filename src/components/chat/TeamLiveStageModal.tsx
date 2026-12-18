@@ -66,6 +66,8 @@ import {
   SPEAKER_BOOST_GAIN,
 } from '../../lib/callAudioBoost';
 import { useBackHandler } from '../../lib/backNavigation';
+import { DraggableFloatingPiP } from '../common/DraggableFloatingPiP';
+import { useCallBackgroundKeepAlive } from '../../lib/callBackgroundKeepAlive';
 
 interface TeamLiveStageModalProps {
   team: Team;
@@ -1491,6 +1493,19 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
     void updateUserProfileData({ callSpeakerBoost: next }).catch(() => {});
   };
 
+  useCallBackgroundKeepAlive({
+    active: true,
+    title: liveTeam.name || 'Team Live Stage',
+    subtitle: `Ethio Chat · ${isVideoRoom ? 'Video Live' : 'Voice Live'}`,
+    isVideo: isVideoRoom,
+    artworkUrl: liveTeam.photoURL || undefined,
+    onResumeAudio: handleUnlockAllStageAudio,
+    onHangUp: () => {
+      void handleLeaveStage();
+    },
+    onToggleMute: mySeat !== null ? () => void handleToggleMic() : undefined,
+  });
+
   if (isMinimized) {
     const featuredSeat =
       SEAT_NUMBERS.map((num) => seats[num]).find((s) => {
@@ -1513,8 +1528,8 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
       featuredSeat?.userId && !featuredIsMe ? remoteRelayFrames[featuredSeat.userId] || null : null;
 
     return (
-      <div className="fixed bottom-20 right-3 left-3 sm:left-auto z-[84] pointer-events-none flex justify-end">
-        {/* Keep audio sinks mounted continuously while minimized so stage audio keeps playing */}
+      <>
+        {/* Keep audio sinks mounted continuously outside draggable card so stage audio keeps playing while minimized */}
         {Object.entries(remoteStreams).map(([uid, stream]) =>
           seatedUserIds.has(uid) ? (
             <PeerAudioSink
@@ -1528,95 +1543,112 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
           ) : null
         )}
 
-        <div className="pointer-events-auto w-full sm:w-80 rounded-2xl bg-[#16122e]/95 backdrop-blur-md border border-[#7560DF]/65 shadow-2xl px-3 py-2.5 text-white flex items-center justify-between gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              if (audioBlocked) handleUnlockAllStageAudio();
-              setIsMinimized(false);
-            }}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-          >
-            {isVideoRoom && featuredSeat ? (
-              <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-900 ring-2 ring-rose-500 shrink-0">
-                <SeatVideoSlot
-                  stream={featuredStream}
-                  relayFrame={featuredRelayFrame}
-                  alt={featuredSeat.displayName || liveTeam.name}
-                />
-              </div>
-            ) : (
-              <div className="relative w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center ring-2 ring-rose-500/60 shrink-0 overflow-hidden">
-                {liveTeam.photoURL ? (
-                  <img src={liveTeam.photoURL} alt={liveTeam.name} className="w-full h-full object-cover" />
-                ) : (
-                  <Radio className="w-5 h-5 animate-pulse" />
-                )}
-              </div>
-            )}
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[9px] font-black uppercase tracking-wider shrink-0">
-                  LIVE
-                </span>
-                <p className="text-xs font-extrabold truncate">{liveTeam.name}</p>
-              </div>
-              <p className="text-[11px] text-purple-200/85 truncate mt-0.5">
-                {audioBlocked
-                  ? 'Tap to enable live audio'
-                  : `${watchingCount} ${t('watchingLiveLabel')} · ${
-                      mySeat !== null ? `Seat #${mySeat}` : 'Listening'
-                    }`}
-              </p>
+        <DraggableFloatingPiP
+          storageKey="ethio_team_live_pip_pos"
+          defaultBottom={84}
+          defaultRight={12}
+          zIndexClassName="z-[84]"
+        >
+          <div className="w-[min(21rem,calc(100vw-1rem))] rounded-2xl bg-[#16122e]/95 backdrop-blur-md border border-[#7560DF]/65 shadow-2xl px-3 pt-1.5 pb-2.5 text-white">
+            {/* Drag grip cue */}
+            <div className="flex justify-center mb-1.5">
+              <span className="w-8 h-1 rounded-full bg-white/30" />
             </div>
-          </button>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleSpeakerBoost}
-              className={`px-2 py-1.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 transition-colors ${
-                speakerBoost
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'bg-white/15 hover:bg-white/25 text-white'
-              }`}
-              title={speakerBoost ? 'Speaker 2x ON' : 'Speaker 2x OFF'}
-            >
-              {speakerBoost ? <Volume2 className="w-3.5 h-3.5" /> : <Volume1 className="w-3.5 h-3.5" />}
-              <span>2x</span>
-            </button>
-            {mySeat !== null && (
+            <div className="flex items-center justify-between gap-2.5">
               <button
                 type="button"
-                onClick={handleToggleMic}
-                className={`p-2 rounded-full transition-colors ${
-                  micMuted ? 'bg-rose-600 text-white' : 'bg-white/15 hover:bg-white/25 text-white'
-                }`}
-                title={micMuted ? 'Unmute' : 'Mute'}
+                onClick={() => {
+                  if (audioBlocked) handleUnlockAllStageAudio();
+                  setIsMinimized(false);
+                }}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
               >
-                {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {isVideoRoom && featuredSeat ? (
+                  <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-900 ring-2 ring-rose-500 shrink-0 pointer-events-none">
+                    <SeatVideoSlot
+                      stream={featuredStream}
+                      relayFrame={featuredRelayFrame}
+                      alt={featuredSeat.displayName || liveTeam.name}
+                    />
+                  </div>
+                ) : (
+                  <div className="relative w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center ring-2 ring-rose-500/60 shrink-0 overflow-hidden pointer-events-none">
+                    {liveTeam.photoURL ? (
+                      <img src={liveTeam.photoURL} alt={liveTeam.name} draggable={false} className="w-full h-full object-cover" />
+                    ) : (
+                      <Radio className="w-5 h-5 animate-pulse" />
+                    )}
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[9px] font-black uppercase tracking-wider shrink-0">
+                      LIVE
+                    </span>
+                    <p className="text-xs font-extrabold truncate">{liveTeam.name}</p>
+                  </div>
+                  <p className="text-[11px] text-purple-200/85 truncate mt-0.5">
+                    {audioBlocked
+                      ? 'Tap to enable live audio'
+                      : `${watchingCount} ${t('watchingLiveLabel')} · ${
+                          mySeat !== null ? `Seat #${mySeat}` : 'Listening'
+                        }`}
+                  </p>
+                </div>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsMinimized(false)}
-              className="p-2 rounded-full bg-[#7560DF]/35 hover:bg-[#7560DF]/55 text-[#B09EFC]"
-              title="Expand Live Room"
-            >
-              <Maximize2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleLeaveStage}
-              className="p-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white"
-              title={t('leaveLiveStage')}
-            >
-              <PhoneOff className="w-4 h-4" />
-            </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  onClick={handleToggleSpeakerBoost}
+                  className={`px-2 py-1.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 transition-colors ${
+                    speakerBoost
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-white/15 hover:bg-white/25 text-white'
+                  }`}
+                  title={speakerBoost ? 'Speaker 2x ON' : 'Speaker 2x OFF'}
+                >
+                  {speakerBoost ? <Volume2 className="w-3.5 h-3.5" /> : <Volume1 className="w-3.5 h-3.5" />}
+                  <span>2x</span>
+                </button>
+                {mySeat !== null && (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    onClick={handleToggleMic}
+                    className={`p-2 rounded-full transition-colors ${
+                      micMuted ? 'bg-rose-600 text-white' : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                    title={micMuted ? 'Unmute' : 'Mute'}
+                  >
+                    {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  onClick={() => setIsMinimized(false)}
+                  className="p-2 rounded-full bg-[#7560DF]/35 hover:bg-[#7560DF]/55 text-[#B09EFC]"
+                  title="Expand Live Room"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-no-drag="true"
+                  onClick={handleLeaveStage}
+                  className="p-2 rounded-full bg-rose-600 hover:bg-rose-700 text-white"
+                  title={t('leaveLiveStage')}
+                >
+                  <PhoneOff className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </DraggableFloatingPiP>
+      </>
     );
   }
 
