@@ -13,7 +13,8 @@ import {
   increment,
   onSnapshot, 
   query, 
-  orderBy 
+  orderBy,
+  limitToLast
 } from 'firebase/firestore';
 import { 
   ChatMessage, 
@@ -227,7 +228,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   useEffect(() => {
     const q = query(
       collection(db, 'chats', chatId, 'messages'),
-      orderBy('createdAt', 'asc')
+      orderBy('createdAt', 'asc'),
+      limitToLast(120)
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {

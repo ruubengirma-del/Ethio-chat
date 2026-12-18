@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { compressImage, processVideoFile } from '../../lib/mediaCompression';
+import { compressImage, processChatVideoFile } from '../../lib/mediaCompression';
 import { AudienceVisibility, MediaType, Story } from '../../types';
 import { AudienceSelector } from '../common/AudienceSelector';
 import { useBackHandler } from '../../lib/backNavigation';
@@ -150,8 +150,8 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     setErrorMsg(null);
     setIsCompressing(true);
     try {
-      const res = await processVideoFile(file);
-      setMediaUrl(res.dataUrl);
+      const res = await processChatVideoFile(file);
+      setMediaUrl(res.url);
       setMediaType('video');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to process story video');

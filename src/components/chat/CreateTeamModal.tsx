@@ -235,12 +235,18 @@ export const CreateTeamModal: React.FC<CreateTeamModalProps> = ({
         }
       });
 
-      const CHUNK_SIZE = 400;
+      const CHUNK_SIZE = 200;
       for (let i = 0; i < memberDocs.length; i += CHUNK_SIZE) {
         const batch = writeBatch(db);
         const slice = memberDocs.slice(i, i + CHUNK_SIZE);
         slice.forEach((m) => {
           batch.set(doc(db, 'teams', teamId, 'members', m.userId), m);
+          batch.set(doc(db, 'users', m.userId, 'teamMemberships', teamId), {
+            teamId,
+            userId: m.userId,
+            role: m.role,
+            joinedAt: m.joinedAt,
+          });
         });
         await batch.commit();
       }

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
-import { collection, query, orderBy, onSnapshot, getDocs, getDocsFromServer } from 'firebase/firestore';
+import { collection, query, orderBy, onSnapshot, getDocs, getDocsFromServer, limit } from 'firebase/firestore';
 import { Post } from '../../types';
 import { isAudienceVisibleToUser } from '../../lib/socialHelpers';
 import { PostCard } from '../feed/PostCard';
@@ -34,7 +34,7 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
   const [listenerVersion, setListenerVersion] = useState<number>(0);
 
   const handleRefreshVideos = useCallback(async () => {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
     const snap = await getDocsFromServer(q).catch(() => getDocs(q));
     const fresh: Post[] = [];
     snap.forEach((docSnap) => {
@@ -61,7 +61,7 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
   });
 
   useEffect(() => {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
     const unsub = onSnapshot(
       q,
       (snapshot) => {

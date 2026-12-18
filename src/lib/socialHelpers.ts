@@ -385,7 +385,7 @@ export async function recordViewStat(params: {
       const statId = buildUniqueViewStatId(params.kind, params.targetId, params.viewerId);
       const statRef = doc(db, 'viewStats', statId);
 
-      // 1. Fast check on deterministic per-account view doc
+      // 1. Fast check on deterministic per-account view doc (1 read max when uncached)
       const directSnap = await getDoc(statRef).catch(() => null);
       if (directSnap && directSnap.exists()) {
         recordedSessionViews.add(dedupeKey);
@@ -393,38 +393,7 @@ export async function recordViewStat(params: {
         return;
       }
 
-      // 2. Check existing viewStats for this targetId to detect legacy duplicate docs or reconcile counts
-      const existingSnap = await getDocs(
-        query(collection(db, 'viewStats'), where('targetId', '==', params.targetId))
-      ).catch(() => null);
-
-      const uniqueViewerIds = new Set<string>();
-      let totalEventsForKind = 0;
-
-      if (existingSnap) {
-        existingSnap.forEach((d) => {
-          const data = d.data() as { kind?: string; viewerId?: string };
-          if (data.kind === params.kind && data.viewerId) {
-            totalEventsForKind++;
-            uniqueViewerIds.add(data.viewerId);
-          }
-        });
-      }
-
-      if (uniqueViewerIds.has(params.viewerId)) {
-        // Viewer already counted previously under a legacy stat doc — never increment again
-        if ((params.kind === 'post' || params.kind === 'story') && totalEventsForKind > uniqueViewerIds.size) {
-          const colName = params.kind === 'post' ? 'posts' : 'stories';
-          await updateDoc(doc(db, colName, params.targetId), {
-            viewsCount: uniqueViewerIds.size,
-          }).catch(() => {});
-        }
-        recordedSessionViews.add(dedupeKey);
-        markLocalRecordedView(dedupeKey);
-        return;
-      }
-
-      // 3. Atomic transaction ensures strictly 1 stat doc & 1 increment per unique account
+      // 2. Atomic transaction ensures strictly 1 stat doc & 1 increment per unique account
       const createdNow = await runTransaction(db, async (tx) => {
         const snap = await tx.get(statRef);
         if (snap.exists()) return false;
@@ -444,20 +413,17 @@ export async function recordViewStat(params: {
 
       if (!createdNow) return;
 
-      const hadLegacyDuplicates = totalEventsForKind > uniqueViewerIds.size;
-      const nextUniqueTotal = uniqueViewerIds.size + 1;
-
       if (params.kind === 'profile') {
         await updateDoc(doc(db, 'users', params.targetUserId), {
           profileViewsCount: increment(1),
         }).catch(() => {});
       } else if (params.kind === 'post') {
         await updateDoc(doc(db, 'posts', params.targetId), {
-          viewsCount: hadLegacyDuplicates ? nextUniqueTotal : increment(1),
+          viewsCount: increment(1),
         }).catch(() => {});
       } else if (params.kind === 'story') {
         await updateDoc(doc(db, 'stories', params.targetId), {
-          viewsCount: hadLegacyDuplicates ? nextUniqueTotal : increment(1),
+          viewsCount: increment(1),
         }).catch(() => {});
       }
     } finally {

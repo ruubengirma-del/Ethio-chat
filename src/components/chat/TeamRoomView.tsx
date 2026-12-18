@@ -15,6 +15,7 @@ import {
   query,
   orderBy,
   limit,
+  limitToLast,
   writeBatch
 } from 'firebase/firestore';
 import {
@@ -167,17 +168,21 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     setTimeout(() => setToastMsg(null), 2200);
   };
 
-  // Subscribe to Team document
+  // Subscribe to Team document (with error callback so private team permissions never throw)
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'teams', team.teamId), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as Team;
-        setLiveTeam(data);
-        setEditName(data.name);
-        setEditDesc(data.description || '');
-        setEditPhoto(data.photoURL || '');
-      }
-    });
+    const unsub = onSnapshot(
+      doc(db, 'teams', team.teamId),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Team;
+          setLiveTeam(data);
+          setEditName(data.name);
+          setEditDesc(data.description || '');
+          setEditPhoto(data.photoURL || '');
+        }
+      },
+      () => {}
+    );
     return () => unsub();
   }, [team.teamId]);
 
@@ -210,6 +215,22 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
         (liveTeam.adminIds || []).includes(userProfile.userId))
   );
 
+  // Ensure current user's indexed teamMemberships doc stays in sync for instant Chats list visibility
+  useEffect(() => {
+    if (!userProfile || !isMember) return;
+    const role = isOwner ? 'owner' : myMembership?.role || 'member';
+    setDoc(
+      doc(db, 'users', userProfile.userId, 'teamMemberships', team.teamId),
+      {
+        teamId: team.teamId,
+        userId: userProfile.userId,
+        role,
+        joinedAt: myMembership?.joinedAt || new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }, [userProfile?.userId, team.teamId, isMember, isOwner, myMembership?.role, myMembership?.joinedAt]);
+
   // Subscribe to members list (bounded snapshot up to 200 displayed cleanly while memberCount supports 70M)
   useEffect(() => {
     if (!isMember) return;
@@ -238,7 +259,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     }
     const q = query(
       collection(db, 'teams', team.teamId, 'messages'),
-      orderBy('createdAt', 'asc')
+      orderBy('createdAt', 'asc'),
+      limitToLast(120)
     );
     const unsub = onSnapshot(
       q,
@@ -393,10 +415,19 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
         joinedAt: now,
       };
       await setDoc(doc(db, 'teams', liveTeam.teamId, 'members', userProfile.userId), memberDoc);
+      await setDoc(doc(db, 'users', userProfile.userId, 'teamMemberships', liveTeam.teamId), {
+        teamId: liveTeam.teamId,
+        userId: userProfile.userId,
+        role: 'member',
+        joinedAt: now,
+      }).catch(() => {});
       await updateDoc(doc(db, 'teams', liveTeam.teamId), {
         memberCount: increment(1),
         updatedAt: now,
       }).catch(() => {});
+      showToast(`Joined ${liveTeam.name}!`);
+    } catch {
+      showToast('Could not join this Team right now.');
     } finally {
       setJoiningPublic(false);
     }
@@ -422,11 +453,13 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <h3 className="font-bold text-base truncate">{liveTeam.name}</h3>
+          <h3 className="font-bold text-base truncate">
+            {liveTeam.isPublic ? liveTeam.name : 'Private Team'}
+          </h3>
         </div>
 
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4">
-          {liveTeam.photoURL ? (
+          {liveTeam.isPublic && liveTeam.photoURL ? (
             <img
               src={liveTeam.photoURL}
               alt={liveTeam.name}
@@ -440,7 +473,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
 
           <div className="space-y-1">
             <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-              {liveTeam.name}
+              {liveTeam.isPublic ? liveTeam.name : 'Private Team'}
             </h2>
             {liveTeam.isPublic && liveTeam.teamUsername && (
               <p className="text-xs font-bold text-[#7560DF]">@{liveTeam.teamUsername}</p>
@@ -879,18 +912,29 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
       role: 'member',
       joinedAt: now,
     };
-    await setDoc(doc(db, 'teams', liveTeam.teamId, 'members', u.userId), m);
-    await updateDoc(doc(db, 'teams', liveTeam.teamId), {
-      memberCount: increment(1),
-      updatedAt: now,
-    }).catch(() => {});
-    await createAppNotification({
-      recipientId: u.userId,
-      actor: userProfile,
-      type: 'team',
-      chatId: liveTeam.teamId,
-      text: `added you to Team "${liveTeam.name}"`,
-    });
+    try {
+      await setDoc(doc(db, 'teams', liveTeam.teamId, 'members', u.userId), m);
+      await setDoc(doc(db, 'users', u.userId, 'teamMemberships', liveTeam.teamId), {
+        teamId: liveTeam.teamId,
+        userId: u.userId,
+        role: 'member',
+        joinedAt: now,
+      });
+      await updateDoc(doc(db, 'teams', liveTeam.teamId), {
+        memberCount: increment(1),
+        updatedAt: now,
+      }).catch(() => {});
+      await createAppNotification({
+        recipientId: u.userId,
+        actor: userProfile,
+        type: 'team',
+        chatId: liveTeam.teamId,
+        text: `added you to Team "${liveTeam.name}"`,
+      });
+      showToast(`Added ${u.displayName} to Team`);
+    } catch {
+      showToast('Could not add member. Please try again.');
+    }
   };
 
   // Owner removes any non-owner member (Admin cannot remove Owner or other Admins or Delete Team)
@@ -898,6 +942,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     if (member.userId === liveTeam.ownerId) return;
     if (!isOwner && (!isAdmin || member.role === 'admin')) return;
     await deleteDoc(doc(db, 'teams', liveTeam.teamId, 'members', member.userId)).catch(() => {});
+    await deleteDoc(doc(db, 'users', member.userId, 'teamMemberships', liveTeam.teamId)).catch(() => {});
     await updateDoc(doc(db, 'teams', liveTeam.teamId), {
       memberCount: increment(-1),
       adminIds: arrayRemove(member.userId),

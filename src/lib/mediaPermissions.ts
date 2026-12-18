@@ -166,42 +166,123 @@ export async function acquireMediaWithFallback(opts: {
  * Acquires ONLY a fresh video track inside a user gesture (for Camera On / Front-Back Flip)
  * without touching or interrupting any live microphone audio track.
  */
-export async function acquireVideoTrackOnly(facingMode: 'user' | 'environment' = 'user'): Promise<{
+export async function acquireVideoTrackOnly(
+  facingMode: 'user' | 'environment' = 'user',
+  excludeDeviceId?: string
+): Promise<{
   track: MediaStreamTrack | null;
+  actualFacing: 'user' | 'environment';
   errorMessage: string | null;
   permissionDenied: boolean;
 }> {
+  const inferFacing = (track: MediaStreamTrack): 'user' | 'environment' => {
+    const settings = track.getSettings ? track.getSettings() : undefined;
+    if (settings?.facingMode === 'environment') return 'environment';
+    if (settings?.facingMode === 'user') return 'user';
+    const label = (track.label || '').toLowerCase();
+    if (/back|rear|environment|world/.test(label)) return 'environment';
+    if (/front|user|selfie/.test(label)) return 'user';
+    return facingMode;
+  };
+
+  let lastErr: unknown = null;
+
+  // 1. Try exact facingMode first so OS doesn't stay glued to the previously active sensor
+  try {
+    const exactStream = await tryGetUserMedia({
+      audio: false,
+      video: { facingMode: { exact: facingMode } },
+    });
+    const exactTrack = exactStream.getVideoTracks()[0] || null;
+    if (exactTrack) {
+      return {
+        track: exactTrack,
+        actualFacing: inferFacing(exactTrack),
+        errorMessage: null,
+        permissionDenied: false,
+      };
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // 2. Enumerate video devices and select the opposite camera lens by label or deviceId
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+      const otherCameras = excludeDeviceId
+        ? cameras.filter((d) => d.deviceId !== excludeDeviceId)
+        : cameras;
+      const pool = otherCameras.length > 0 ? otherCameras : cameras;
+
+      const labelRegex =
+        facingMode === 'environment'
+          ? /back|rear|environment|world|camera2 0/i
+          : /front|user|selfie|camera2 1/i;
+      const preferred = pool.find((d) => labelRegex.test(d.label || '')) || pool[0];
+
+      if (preferred?.deviceId) {
+        const devStream = await tryGetUserMedia({
+          audio: false,
+          video: { deviceId: { exact: preferred.deviceId } },
+        });
+        const devTrack = devStream.getVideoTracks()[0] || null;
+        if (devTrack) {
+          return {
+            track: devTrack,
+            actualFacing: inferFacing(devTrack),
+            errorMessage: null,
+            permissionDenied: false,
+          };
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // 3. Fallback to ideal facingMode, then plain video: true
   try {
     const stream = await tryGetUserMedia({
       audio: false,
       video: { facingMode: { ideal: facingMode } },
     });
     const track = stream.getVideoTracks()[0] || null;
-    if (!track) {
+    if (track) {
       return {
-        track: null,
-        errorMessage: 'Camera track not found.',
+        track,
+        actualFacing: inferFacing(track),
+        errorMessage: null,
         permissionDenied: false,
       };
     }
-    return { track, errorMessage: null, permissionDenied: false };
   } catch (err) {
-    try {
-      const fallback = await tryGetUserMedia({ audio: false, video: true });
-      const track = fallback.getVideoTracks()[0] || null;
-      if (track) {
-        return { track, errorMessage: null, permissionDenied: false };
-      }
-    } catch {
-      // use original formatted error
-    }
-    const formatted = formatMediaPermissionError(err);
-    return {
-      track: null,
-      errorMessage: formatted.message,
-      permissionDenied: formatted.permissionDenied,
-    };
+    lastErr = err;
   }
+
+  try {
+    const fallback = await tryGetUserMedia({ audio: false, video: true });
+    const track = fallback.getVideoTracks()[0] || null;
+    if (track) {
+      return {
+        track,
+        actualFacing: inferFacing(track),
+        errorMessage: null,
+        permissionDenied: false,
+      };
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  const formatted = formatMediaPermissionError(lastErr);
+  return {
+    track: null,
+    actualFacing: facingMode,
+    errorMessage: formatted.message || 'Camera track not found.',
+    permissionDenied: formatted.permissionDenied,
+  };
 }
 
 /**

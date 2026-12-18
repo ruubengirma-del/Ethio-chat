@@ -13,6 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { auth } from '../../lib/firebase';
+import {
+  getCachedVerifiedProofToken,
+  refreshVerifiedProofToken,
+} from '../../lib/subscriptionHelpers';
 import {
   buildPremiumEmojiToken,
   buildStickerToken,
@@ -110,15 +115,28 @@ export async function transcribeAudioWithVerifiedGemini(
 
   const audioBase64 = await blobToBase64(blob);
   const mimeType = blob.type || 'audio/webm';
+  const activeUid = auth.currentUser?.uid;
+  let proofToken = getCachedVerifiedProofToken(activeUid);
 
-  const res = await fetch('/api/ai/transcribe', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ audioBase64, mimeType, speechLanguage }),
-  });
+  const sendRequest = (proof: string) =>
+    fetch('/api/ai/transcribe', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(proof ? { 'X-Verified-Proof': proof } : {}),
+      },
+      body: JSON.stringify({ audioBase64, mimeType, speechLanguage }),
+    });
+
+  let res = await sendRequest(proofToken);
+  if ((res.status === 429 || res.status === 403) && activeUid) {
+    const refreshed = await refreshVerifiedProofToken(activeUid);
+    if (refreshed && refreshed !== proofToken) {
+      proofToken = refreshed;
+      res = await sendRequest(proofToken);
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -206,14 +224,27 @@ export async function synthesizeSpeechWithVerifiedGemini(
     return cached;
   }
 
-  const res = await fetch('/api/ai/tts', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ text: cleanText }),
-  });
+  const activeUid = auth.currentUser?.uid;
+  let proofToken = getCachedVerifiedProofToken(activeUid);
+  const sendRequest = (proof: string) =>
+    fetch('/api/ai/tts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(proof ? { 'X-Verified-Proof': proof } : {}),
+      },
+      body: JSON.stringify({ text: cleanText }),
+    });
+
+  let res = await sendRequest(proofToken);
+  if ((res.status === 429 || res.status === 403) && activeUid) {
+    const refreshed = await refreshVerifiedProofToken(activeUid);
+    if (refreshed && refreshed !== proofToken) {
+      proofToken = refreshed;
+      res = await sendRequest(proofToken);
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.audioBase64) {
@@ -308,28 +339,36 @@ export function startStreamingSpeechWithVerifiedGemini(
       throw err;
     }
 
-    let res = await fetch('/api/ai/tts-stream', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ text: cleanText }),
-      signal: abortController.signal,
-    });
+    const activeUid = auth.currentUser?.uid;
+    let proofToken = getCachedVerifiedProofToken(activeUid);
+
+    const doTtsStreamFetch = (tok: string, proof: string) =>
+      fetch('/api/ai/tts-stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tok}`,
+          ...(proof ? { 'X-Verified-Proof': proof } : {}),
+        },
+        body: JSON.stringify({ text: cleanText }),
+        signal: abortController.signal,
+      });
+
+    let res = await doTtsStreamFetch(idToken, proofToken);
 
     if (res.status === 401) {
       const freshToken = await getToken(true);
       if (freshToken && freshToken !== idToken) {
-        res = await fetch('/api/ai/tts-stream', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${freshToken}`,
-          },
-          body: JSON.stringify({ text: cleanText }),
-          signal: abortController.signal,
-        });
+        idToken = freshToken;
+        res = await doTtsStreamFetch(freshToken, proofToken);
+      }
+    }
+
+    if ((res.status === 429 || res.status === 403) && activeUid) {
+      const refreshedProof = await refreshVerifiedProofToken(activeUid);
+      if (refreshedProof && refreshedProof !== proofToken) {
+        proofToken = refreshedProof;
+        res = await doTtsStreamFetch(idToken, proofToken);
       }
     }
 

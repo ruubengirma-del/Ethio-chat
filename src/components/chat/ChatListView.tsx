@@ -10,7 +10,11 @@ import {
   onSnapshot,
   doc,
   getDocs,
-  getDocsFromServer
+  getDocsFromServer,
+  setDoc,
+  updateDoc,
+  increment,
+  limit
 } from 'firebase/firestore';
 import { ChatRoom, ChatParticipant, Team, TeamMember } from '../../types';
 import { isUserOnlineNow } from '../../lib/socialHelpers';
@@ -45,25 +49,36 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
   onOpenUserSearch,
   onOpenCreateTeam
 }) => {
-  const { currentUser, allUsers, blockedIds, nowTickMs, refreshDirectory } = useAuth();
+  const { currentUser, userProfile, allUsers, blockedIds, nowTickMs, refreshDirectory } = useAuth();
   const { t } = useLanguage();
   const [myChats, setMyChats] = useState<ChatRoom[]>([]);
-  const [joinedTeamIds, setJoinedTeamIds] = useState<string[]>([]);
+  const [membershipDocIds, setMembershipDocIds] = useState<string[]>([]);
+  const [ownedTeamIds, setOwnedTeamIds] = useState<string[]>([]);
+  const [groupMemberTeamIds, setGroupMemberTeamIds] = useState<string[]>([]);
   const [myTeamsMap, setMyTeamsMap] = useState<Record<string, Team>>({});
   const [publicTeams, setPublicTeams] = useState<Team[]>([]);
+  const [joiningTeamId, setJoiningTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
   const [listenerVersion, setListenerVersion] = useState(0);
 
+  const joinedTeamIds = useMemo(() => {
+    return Array.from(new Set([...membershipDocIds, ...ownedTeamIds, ...groupMemberTeamIds]));
+  }, [membershipDocIds, ownedTeamIds, groupMemberTeamIds]);
+
   const handleRefreshChats = useCallback(async () => {
     if (!currentUser) return;
     const chatsQ = query(collection(db, 'chats'), where('participantIds', 'array-contains', currentUser.uid));
+    const userMembershipsQ = collection(db, 'users', currentUser.uid, 'teamMemberships');
+    const ownedTeamsQ = query(collection(db, 'teams'), where('ownerId', '==', currentUser.uid));
     const membersQ = query(collectionGroup(db, 'members'), where('userId', '==', currentUser.uid));
-    const publicTeamsQ = query(collection(db, 'teams'), where('isPublic', '==', true));
+    const publicTeamsQ = query(collection(db, 'teams'), where('isPublic', '==', true), limit(100));
 
-    const [, chatsSnap, membersSnap, publicTeamsSnap] = await Promise.all([
+    const [, chatsSnap, membershipsSnap, ownedSnap, membersSnap, publicTeamsSnap] = await Promise.all([
       refreshDirectory(),
       getDocsFromServer(chatsQ).catch(() => getDocs(chatsQ)),
+      getDocsFromServer(userMembershipsQ).catch(() => getDocs(userMembershipsQ)),
+      getDocsFromServer(ownedTeamsQ).catch(() => getDocs(ownedTeamsQ)),
       getDocsFromServer(membersQ).catch(() => getDocs(membersQ)),
       getDocsFromServer(publicTeamsQ).catch(() => getDocs(publicTeamsQ)),
     ]);
@@ -80,15 +95,32 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     );
     setMyChats(chatList);
 
-    const teamIds: string[] = [];
+    const directIds: string[] = [];
+    membershipsSnap.forEach((d) => {
+      const data = d.data() as { teamId?: string };
+      directIds.push(data.teamId || d.id);
+    });
+    setMembershipDocIds(Array.from(new Set(directIds)));
+
+    const ownIds: string[] = [];
+    ownedSnap.forEach((d) => {
+      const data = d.data() as Team;
+      if (data.teamId) ownIds.push(data.teamId);
+    });
+    setOwnedTeamIds(Array.from(new Set(ownIds)));
+
+    const cgIds: string[] = [];
     membersSnap.forEach((d) => {
       const data = d.data() as TeamMember;
-      if (data.teamId) teamIds.push(data.teamId);
+      if (data.teamId) cgIds.push(data.teamId);
     });
-    setJoinedTeamIds(Array.from(new Set(teamIds)));
+    setGroupMemberTeamIds(Array.from(new Set(cgIds)));
 
     const pubList: Team[] = [];
-    publicTeamsSnap.forEach((d) => pubList.push(d.data() as Team));
+    publicTeamsSnap.forEach((d) => {
+      const tData = d.data() as Team;
+      if (tData.isPublic === true) pubList.push(tData);
+    });
     setPublicTeams(pubList);
     setListenerVersion((v) => v + 1);
   }, [currentUser, refreshDirectory]);
@@ -135,20 +167,47 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     return () => unsubscribe();
   }, [currentUser, listenerVersion]);
 
-  // Listen to Teams the user belongs to via scalable members collectionGroup
+  // Listen to Teams the user belongs to via indexed teamMemberships, owned teams, AND members collectionGroup fallback
   useEffect(() => {
     if (!currentUser) {
-      setJoinedTeamIds([]);
+      setMembershipDocIds([]);
+      setOwnedTeamIds([]);
+      setGroupMemberTeamIds([]);
       setMyTeamsMap({});
       return;
     }
+
+    const unsubMemberships = onSnapshot(
+      collection(db, 'users', currentUser.uid, 'teamMemberships'),
+      (snapshot) => {
+        const ids: string[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as { teamId?: string };
+          ids.push(data.teamId || d.id);
+        });
+        setMembershipDocIds(Array.from(new Set(ids)));
+      },
+      (err) => console.warn('Team memberships index listener notice:', err)
+    );
+
+    const unsubOwned = onSnapshot(
+      query(collection(db, 'teams'), where('ownerId', '==', currentUser.uid)),
+      (snapshot) => {
+        const ids: string[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Team;
+          if (data.teamId) ids.push(data.teamId);
+        });
+        setOwnedTeamIds(Array.from(new Set(ids)));
+      },
+      (err) => console.warn('Owned teams listener notice:', err)
+    );
 
     const qMembers = query(
       collectionGroup(db, 'members'),
       where('userId', '==', currentUser.uid)
     );
-
-    const unsubscribe = onSnapshot(
+    const unsubCollectionGroup = onSnapshot(
       qMembers,
       (snapshot) => {
         const ids: string[] = [];
@@ -156,12 +215,16 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
           const data = d.data() as TeamMember;
           if (data.teamId) ids.push(data.teamId);
         });
-        setJoinedTeamIds(Array.from(new Set(ids)));
+        setGroupMemberTeamIds(Array.from(new Set(ids)));
       },
-      (err) => console.warn('Team memberships listener notice:', err)
+      (err) => console.warn('Team members collectionGroup notice:', err)
     );
 
-    return () => unsubscribe();
+    return () => {
+      unsubMemberships();
+      unsubOwned();
+      unsubCollectionGroup();
+    };
   }, [currentUser, listenerVersion]);
 
   // Subscribe in real time to each joined team doc so live stage & lastMessage stay current
@@ -202,13 +265,14 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     };
   }, [joinedTeamIds]);
 
-  // Listen to Public Teams for search/discovery
+  // Listen strictly to Public Teams for search/discovery (Private Teams never listed)
   useEffect(() => {
     if (!currentUser) return;
 
     const qPublicTeams = query(
       collection(db, 'teams'),
-      where('isPublic', '==', true)
+      where('isPublic', '==', true),
+      limit(100)
     );
 
     const unsubscribe = onSnapshot(
@@ -216,7 +280,8 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
       (snapshot) => {
         const list: Team[] = [];
         snapshot.forEach((d) => {
-          list.push(d.data() as Team);
+          const tData = d.data() as Team;
+          if (tData.isPublic === true) list.push(tData);
         });
         setPublicTeams(list);
       },
@@ -234,11 +299,44 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     );
   }, [myTeamsMap]);
 
+  const handleJoinPublicTeamFromList = async (team: Team) => {
+    if (!currentUser || !userProfile || !team.isPublic || joiningTeamId) return;
+    setJoiningTeamId(team.teamId);
+    try {
+      const now = new Date().toISOString();
+      const memberDoc: TeamMember = {
+        userId: userProfile.userId,
+        teamId: team.teamId,
+        username: userProfile.username,
+        displayName: userProfile.displayName,
+        ...(userProfile.photoURL ? { photoURL: userProfile.photoURL } : {}),
+        role: 'member',
+        joinedAt: now,
+      };
+      await setDoc(doc(db, 'teams', team.teamId, 'members', userProfile.userId), memberDoc);
+      await setDoc(doc(db, 'users', userProfile.userId, 'teamMemberships', team.teamId), {
+        teamId: team.teamId,
+        userId: userProfile.userId,
+        role: 'member',
+        joinedAt: now,
+      }).catch(() => {});
+      await updateDoc(doc(db, 'teams', team.teamId), {
+        memberCount: increment(1),
+        updatedAt: now,
+      }).catch(() => {});
+      onSelectTeam(team);
+    } catch {
+      onSelectTeam(team);
+    } finally {
+      setJoiningTeamId(null);
+    }
+  };
+
   const discoverableTeams = useMemo(() => {
     const joinedSet = new Set(joinedTeamIds);
     const q = searchFilter.trim().toLowerCase().replace(/^@/, '');
     return publicTeams
-      .filter((team) => !joinedSet.has(team.teamId))
+      .filter((team) => team.isPublic === true && !joinedSet.has(team.teamId))
       .filter((team) => {
         if (!q) return true;
         return (
@@ -573,14 +671,15 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
 
                 <button
                   type="button"
+                  disabled={joiningTeamId === team.teamId}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelectTeam(team);
+                    handleJoinPublicTeamFromList(team);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-xs font-bold shrink-0 transition-colors flex items-center gap-1"
+                  className="px-3.5 py-2 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-xs font-bold shrink-0 transition-colors flex items-center gap-1 disabled:opacity-60"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{t('joinTeam')}</span>
+                  <span>{joiningTeamId === team.teamId ? 'Joining...' : t('joinTeam')}</span>
                 </button>
               </div>
             ))}

@@ -844,6 +844,18 @@
         "deletedAt": { "type": "string" }
       },
       "required": ["userId", "username", "displayName", "deletedAt"]
+    },
+    "TeamMembership": {
+      "title": "TeamMembership",
+      "description": "Per-user Team membership index so private and public Teams sync reliably without collectionGroup index dependencies",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "joinedAt": { "type": "string" }
+      },
+      "required": ["teamId", "userId", "role", "joinedAt"]
     }
   },
   "firestore": {
@@ -853,6 +865,7 @@
     "/users/{userId}/blockedBy/{blockerUserId}": { "schema": "BlockedByUser", "description": "Users who blocked this user" },
     "/users/{userId}/rubgpt/{messageId}": { "schema": "RubGPTMessage", "description": "Persisted RubGPT AI conversation messages per user" },
     "/users/{userId}/fcmTokens/{tokenId}": { "schema": "FcmToken", "description": "Firebase Cloud Messaging push notification tokens per user device" },
+    "/users/{userId}/teamMemberships/{teamId}": { "schema": "TeamMembership", "description": "Indexed Team memberships for fast real-time Team visibility" },
     "/emailLocks/{emailKey}": { "schema": "EmailLock", "description": "Unique email ownership registry preventing duplicate accounts per email" },
     "/usernameLocks/{usernameKey}": { "schema": "UsernameLock", "description": "Unique username ownership registry preventing duplicate usernames on signup or edit" },
     "/posts/{postId}": { "schema": "Post", "description": "Social posts feed" },

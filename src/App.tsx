@@ -63,7 +63,8 @@ import {
   doc,
   setDoc,
   updateDoc,
-  getDoc
+  getDoc,
+  limit
 } from 'firebase/firestore';
 import { CallSession, ChatParticipant, ChatRoom, Post, SocialGroup, Team, TeamMember } from './types';
 import { AlertTriangle, ShieldAlert, Mail, LogOut, Bell, BellRing, X } from 'lucide-react';
@@ -630,7 +631,7 @@ const MainAppContent: React.FC = () => {
       setAllPostsFeed([]);
       return;
     }
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(120));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -1201,6 +1202,10 @@ const MainAppContent: React.FC = () => {
           setActiveChat(null);
         }}
         onOpenGroup={handleOpenGroup}
+        onOpenTeam={(team) => {
+          handleSelectTeam(team);
+          setIsSearchModalOpen(false);
+        }}
       />
 
       {/* Create / Join / Manage Groups Modal (opened from Settings) */}

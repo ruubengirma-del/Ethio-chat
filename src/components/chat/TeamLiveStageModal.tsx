@@ -98,10 +98,11 @@ const SEAT_NUMBERS = [1, 2, 3, 4, 5, 6] as const;
 
 // Strictly bounded single seat video player — supports native WebRTC stream + WebSocket video frame fallback
 const SeatVideoSlot: React.FC<{
-  stream?: MediaStream | null;
+  stream: MediaStream | null;
   relayFrame?: string | null;
   alt?: string;
-}> = ({ stream, relayFrame, alt }) => {
+  mirror?: boolean;
+}> = ({ stream, relayFrame, alt, mirror = false }) => {
   const ref = useRef<HTMLVideoElement | null>(null);
   const [videoDecoded, setVideoDecoded] = useState(false);
 
@@ -132,7 +133,9 @@ const SeatVideoSlot: React.FC<{
         muted
         onLoadedData={() => setVideoDecoded(true)}
         onPlaying={() => setVideoDecoded(true)}
-        className={`w-full h-full object-cover ${showNativeVideo ? '' : 'opacity-0'}`}
+        className={`w-full h-full object-cover ${mirror ? '-scale-x-100' : ''} ${
+          showNativeVideo ? '' : 'opacity-0'
+        }`}
       />
       {!showNativeVideo && relayFrame && (
         <img
@@ -839,24 +842,41 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   // Switch Front / Back camera inside user gesture without killing mic audio
   const handleFlipCamera = async () => {
     if (mySeat === null || !cameraOn) return;
-    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
-    const { track, errorMessage } = await acquireVideoTrackOnly(nextFacing);
-    if (!track) {
-      if (errorMessage) setMediaNotice(errorMessage);
-      return;
-    }
-
+    const prevFacing = cameraFacing;
+    const nextFacing = prevFacing === 'user' ? 'environment' : 'user';
     const base = localStreamRef.current || new MediaStream();
-    base.getVideoTracks().forEach((old) => {
+    const existingTracks = base.getVideoTracks();
+    const prevDeviceId = existingTracks[0]?.getSettings?.().deviceId;
+
+    // Release active hardware camera sensor BEFORE opening the opposite lens
+    existingTracks.forEach((old) => {
       old.stop();
       base.removeTrack(old);
     });
-    base.addTrack(track);
+    await new Promise((r) => setTimeout(r, 180));
+
+    let result = await acquireVideoTrackOnly(nextFacing, prevDeviceId);
+    let resolvedFacing = result.actualFacing || nextFacing;
+
+    if (!result.track) {
+      const recovery = await acquireVideoTrackOnly(prevFacing);
+      if (recovery.track) {
+        result = recovery;
+        resolvedFacing = prevFacing;
+      }
+    }
+
+    if (!result.track) {
+      if (result.errorMessage) setMediaNotice(result.errorMessage);
+      return;
+    }
+
+    base.addTrack(result.track);
     const nextStream = new MediaStream(base.getTracks());
     localStreamRef.current = nextStream;
     setLocalStream(nextStream);
-    setCameraFacing(nextFacing);
-    cameraFacingRef.current = nextFacing;
+    setCameraFacing(resolvedFacing);
+    cameraFacingRef.current = resolvedFacing;
     setMediaNotice(null);
 
     const needsReneg = await syncStreamToPeers(nextStream, true);
@@ -1847,6 +1867,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
                           stream={seatStream}
                           relayFrame={seatRelayFrame}
                           alt={seat?.displayName || `Seat ${num}`}
+                          mirror={isMeOnSeat && cameraFacing === 'user'}
                         />
                       </div>
                     ) : (

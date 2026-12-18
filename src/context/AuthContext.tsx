@@ -73,6 +73,7 @@ import {
   getAccountRole,
   getSubscriptionExpiryMs,
   isSubscriptionActive,
+  refreshVerifiedProofToken,
   syncExpiredSubscriptions,
   syncSubscriptionLifecycleViaServer,
 } from '../lib/subscriptionHelpers';
@@ -1176,6 +1177,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     removedAccountsCleanedRef.current = currentUser.uid;
+    try {
+      if (localStorage.getItem('ethiochat_removed_cleanup_v1') === 'done') {
+        return;
+      }
+    } catch {}
     const removedIds = Array.from(REMOVED_ACCOUNT_IDS);
 
     (async () => {
@@ -1204,6 +1210,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const storiesSnap = await getDocs(query(collection(db, 'stories'), where('authorId', 'in', removedIds)));
         await Promise.all(storiesSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
       } catch {}
+      try {
+        localStorage.setItem('ethiochat_removed_cleanup_v1', 'done');
+      } catch {}
     })().catch(() => {});
   }, [firebaseAuthUser?.uid, currentUser?.uid, serverVerifiedRole]);
 
@@ -1225,10 +1234,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     syncSubscriptionLifecycleViaServer(currentUser.uid).catch(() => {});
     const timer = window.setInterval(() => {
       syncSubscriptionLifecycleViaServer(currentUser.uid).catch(() => {});
-    }, 5 * 60 * 1000);
+    }, 15 * 60 * 1000);
 
     return () => window.clearInterval(timer);
   }, [firebaseAuthUser?.uid, currentUser?.uid, serverVerifiedRole]);
+
+  // Pre-issue & refresh signed HMAC proof token for active Verified accounts so TTS/STT works during Firestore quota spikes
+  const isCurrentUserSubActive = Boolean(
+    currentUser?.uid && isSubscriptionActive(subscriptionsMap[currentUser.uid], nowTickMs)
+  );
+  useEffect(() => {
+    if (
+      !firebaseAuthUser ||
+      !currentUser ||
+      firebaseAuthUser.uid !== currentUser.uid ||
+      !isCurrentUserSubActive
+    ) {
+      return;
+    }
+    refreshVerifiedProofToken(currentUser.uid).catch(() => {});
+  }, [firebaseAuthUser?.uid, currentUser?.uid, isCurrentUserSubActive]);
 
   // Automatically expire the signed-in user's own subscription as soon as its 3/6/12-month expiry arrives
   useEffect(() => {

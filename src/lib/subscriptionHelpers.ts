@@ -744,15 +744,77 @@ export async function rejectPaymentRequest(
   }).catch(() => {});
 }
 
+const VERIFIED_PROOF_KEY_PREFIX = 'ethiochat_verified_proof_v1_';
+const LIFECYCLE_SYNC_STORAGE_KEY = 'ethiochat_last_lifecycle_sync_ms';
+const LIFECYCLE_SYNC_MIN_INTERVAL_MS = 15 * 60 * 1000;
+
+export function getCachedVerifiedProofToken(uid?: string | null): string {
+  if (!uid) return '';
+  try {
+    const raw = localStorage.getItem(`${VERIFIED_PROOF_KEY_PREFIX}${uid}`);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw) as { token?: string; expiresAtMs?: number };
+    if (parsed?.token && (!parsed.expiresAtMs || parsed.expiresAtMs > Date.now())) {
+      return parsed.token;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export async function refreshVerifiedProofToken(uid?: string | null): Promise<string> {
+  if (!uid) return '';
+  const existing = getCachedVerifiedProofToken(uid);
+  try {
+    const idToken = await getVerifiedIdToken(uid);
+    const resp = await fetch('/api/subscription/verified-token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        ...(existing ? { 'X-Verified-Proof': existing } : {}),
+      },
+      body: JSON.stringify({}),
+    });
+    if (!resp.ok) return existing;
+    const data = await resp.json().catch(() => ({}));
+    if (typeof data?.proofToken === 'string' && data.proofToken) {
+      try {
+        localStorage.setItem(
+          `${VERIFIED_PROOF_KEY_PREFIX}${uid}`,
+          JSON.stringify({
+            token: data.proofToken,
+            expiresAtMs: Number(data.expiresAtMs || Date.now() + 6 * 60 * 60 * 1000),
+          })
+        );
+      } catch {}
+      return data.proofToken;
+    }
+  } catch {
+    // keep existing cached proof if offline/quota
+  }
+  return existing;
+}
+
 export async function syncSubscriptionLifecycleViaServer(
   expectedUid?: string | null,
-  options?: { simulateNowIso?: string; targetUserId?: string }
+  options?: { simulateNowIso?: string; targetUserId?: string; force?: boolean }
 ): Promise<{
   ok: boolean;
   expiredCount: number;
   reminded7dCount: number;
   reminded1dCount: number;
 }> {
+  if (!options?.simulateNowIso && !options?.targetUserId && !options?.force) {
+    try {
+      const lastRaw = Number(localStorage.getItem(LIFECYCLE_SYNC_STORAGE_KEY) || '0');
+      if (lastRaw && Date.now() - lastRaw < LIFECYCLE_SYNC_MIN_INTERVAL_MS) {
+        return { ok: true, expiredCount: 0, reminded7dCount: 0, reminded1dCount: 0 };
+      }
+    } catch {}
+  }
+
   const idToken = await getVerifiedIdToken(expectedUid);
   const resp = await fetch('/api/subscription/sync-lifecycle', {
     method: 'POST',
@@ -764,7 +826,18 @@ export async function syncSubscriptionLifecycleViaServer(
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    if (resp.status === 429) {
+      try {
+        localStorage.setItem(LIFECYCLE_SYNC_STORAGE_KEY, String(Date.now()));
+      } catch {}
+      return { ok: true, expiredCount: 0, reminded7dCount: 0, reminded1dCount: 0 };
+    }
     throw new Error(data.error || 'Failed to synchronize subscription lifecycle.');
+  }
+  if (!options?.simulateNowIso && !options?.targetUserId) {
+    try {
+      localStorage.setItem(LIFECYCLE_SYNC_STORAGE_KEY, String(Date.now()));
+    } catch {}
   }
   return {
     ok: Boolean(data.ok),

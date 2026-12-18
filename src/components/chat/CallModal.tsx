@@ -915,29 +915,50 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
 
   const handleFlipCamera = async () => {
     if (!isVideo || cameraOff) return;
-    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
-    const { track, errorMessage } = await acquireVideoTrackOnly(nextFacing);
-    if (!track) {
-      if (errorMessage) setMediaError(errorMessage);
-      return;
-    }
-
+    const prevFacing = cameraFacing;
+    const nextFacing = prevFacing === 'user' ? 'environment' : 'user';
     const baseStream = localStreamRef.current || new MediaStream();
-    baseStream.getVideoTracks().forEach((old) => {
+    const existingTracks = baseStream.getVideoTracks();
+    const prevDeviceId = existingTracks[0]?.getSettings?.().deviceId;
+
+    // Release active hardware camera sensor BEFORE opening the opposite lens (required on Android/WebView)
+    existingTracks.forEach((old) => {
       old.stop();
       baseStream.removeTrack(old);
     });
-    baseStream.addTrack(track);
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = null;
+    }
+    await new Promise((r) => setTimeout(r, 180));
+
+    let result = await acquireVideoTrackOnly(nextFacing, prevDeviceId);
+    let resolvedFacing = result.actualFacing || nextFacing;
+
+    if (!result.track) {
+      // Recover previous camera so video call doesn't go black if target camera fails
+      const recovery = await acquireVideoTrackOnly(prevFacing);
+      if (recovery.track) {
+        result = recovery;
+        resolvedFacing = prevFacing;
+      }
+    }
+
+    if (!result.track) {
+      if (result.errorMessage) setMediaError(result.errorMessage);
+      return;
+    }
+
+    baseStream.addTrack(result.track);
     const nextStream = new MediaStream(baseStream.getTracks());
     localStreamRef.current = nextStream;
     setLocalStreamState(nextStream);
-    setCameraFacing(nextFacing);
+    setCameraFacing(resolvedFacing);
     setMediaError(null);
 
     if (pcRef.current && pcRef.current.signalingState !== 'closed') {
       const videoTransceiver = findTransceiverByKind(pcRef.current, 'video');
       if (videoTransceiver) {
-        await videoTransceiver.sender.replaceTrack(track).catch(() => {});
+        await videoTransceiver.sender.replaceTrack(result.track).catch(() => {});
       }
     }
   };
@@ -1259,7 +1280,9 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
                 autoPlay
                 muted
                 playsInline
-                className={`w-full h-full object-cover ${cameraOff ? 'hidden' : ''}`}
+                className={`w-full h-full object-cover ${
+                  cameraFacing === 'user' ? '-scale-x-100' : ''
+                } ${cameraOff ? 'hidden' : ''}`}
               />
               {cameraOff && (
                 <div className="flex flex-col items-center justify-center gap-1 text-white/70 p-2 text-center">

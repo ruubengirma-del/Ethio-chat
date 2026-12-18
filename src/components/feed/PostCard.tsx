@@ -135,9 +135,13 @@ export const PostCard: React.FC<PostCardProps> = ({
     });
   }, [post.postId, post.authorId, currentUser]);
 
-  // Check if current user has liked this post
+  // Check if current user has liked this post (skip read when likesCount is 0)
   useEffect(() => {
     if (!currentUser) return;
+    if ((post.likesCount || 0) <= 0) {
+      setHasLiked(false);
+      return;
+    }
     const checkLike = async () => {
       try {
         const likeSnap = await getDoc(doc(db, 'posts', post.postId, 'likes', currentUser.uid));
@@ -147,7 +151,7 @@ export const PostCard: React.FC<PostCardProps> = ({
       }
     };
     checkLike();
-  }, [currentUser, post.postId]);
+  }, [currentUser, post.postId, post.likesCount]);
 
   useEffect(() => {
     setLikesCount(post.likesCount || 0);

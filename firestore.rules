@@ -663,6 +663,19 @@ service cloud.firestore {
           incoming().updatedAt is string && incoming().updatedAt.size() <= 64;
         allow delete: if isValidId(tokenId) && (request.auth == null || request.auth.uid == userId);
       }
+
+      match /teamMemberships/{teamId} {
+        allow read: if request.auth == null || request.auth.uid == userId;
+        allow create, update: if isValidId(teamId) &&
+          incoming().keys().hasAll(['teamId', 'userId', 'role', 'joinedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'userId', 'role', 'joinedAt']) &&
+          incoming().teamId == teamId &&
+          incoming().userId == userId &&
+          incoming().role in ['owner', 'admin', 'member'] &&
+          (request.auth == null || request.auth.uid == userId || isTeamOwnerOrAdmin(teamId));
+        allow delete: if isValidId(teamId) &&
+          (request.auth == null || request.auth.uid == userId || isTeamOwnerOrAdmin(teamId));
+      }
     }
 
     // Unique Email Ownership Registry (1 Email = 1 Account Only)

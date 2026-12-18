@@ -8,9 +8,12 @@ import {
   orderBy,
   onSnapshot,
   doc,
+  setDoc,
   updateDoc,
   arrayUnion,
-  increment
+  increment,
+  where,
+  limit
 } from 'firebase/firestore';
 import {
   isAudienceVisibleToUser,
@@ -20,7 +23,7 @@ import {
   searchPostsWithFallback,
   sortUsersWithPinnedFirst
 } from '../../lib/socialHelpers';
-import { Post, UserProfile, ChatParticipant, SocialGroup } from '../../types';
+import { Post, UserProfile, ChatParticipant, SocialGroup, Team, TeamMember } from '../../types';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
 import { OnlineDot, OnlineStatusPill } from './OnlineStatusBadge';
 import { StyledUserName } from './StyledUserName';
@@ -40,7 +43,9 @@ import {
   Plus,
   Loader2,
   ArrowRight,
-  Pin
+  Pin,
+  Globe,
+  Layers
 } from 'lucide-react';
 
 interface UserSearchModalProps {
@@ -50,6 +55,7 @@ interface UserSearchModalProps {
   onViewProfile: (userId: string) => void;
   onSelectPost?: (postId: string) => void;
   onOpenGroup?: (group: SocialGroup) => void;
+  onOpenTeam?: (team: Team) => void;
 }
 
 export const UserSearchModal: React.FC<UserSearchModalProps> = ({
@@ -58,11 +64,13 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
   onSelectUserToChat,
   onViewProfile,
   onSelectPost,
-  onOpenGroup
+  onOpenGroup,
+  onOpenTeam
 }) => {
   const {
     allUsers,
     currentUser,
+    userProfile,
     followingIds,
     followerIds,
     blockedIds,
@@ -73,14 +81,17 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
   } = useAuth();
   const { t } = useLanguage();
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeFilter, setActiveFilter] = useState<'all' | 'posts' | 'accounts' | 'groups'>('all');
+  const [activeFilter, setActiveFilter] = useState<'all' | 'posts' | 'accounts' | 'groups' | 'teams'>('all');
   const [allPosts, setAllPosts] = useState<Post[]>([]);
   const [allGroups, setAllGroups] = useState<SocialGroup[]>([]);
+  const [publicTeams, setPublicTeams] = useState<Team[]>([]);
+  const [myTeamIds, setMyTeamIds] = useState<Set<string>>(new Set());
   const [joiningGroupId, setJoiningGroupId] = useState<string | null>(null);
+  const [joiningTeamId, setJoiningTeamId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(100));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -96,7 +107,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const unsub = onSnapshot(
-      collection(db, 'groups'),
+      query(collection(db, 'groups'), limit(100)),
       (snap) => {
         const list: SocialGroup[] = [];
         snap.forEach((d) => list.push(d.data() as SocialGroup));
@@ -111,6 +122,52 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     );
     return () => unsub();
   }, [isOpen]);
+
+  // Listen strictly to PUBLIC Teams only (Private Teams never appear in search)
+  useEffect(() => {
+    if (!isOpen) return;
+    const qPubTeams = query(
+      collection(db, 'teams'),
+      where('isPublic', '==', true),
+      limit(100)
+    );
+    const unsubTeams = onSnapshot(
+      qPubTeams,
+      (snap) => {
+        const list: Team[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Team;
+          if (data.isPublic === true) list.push(data);
+        });
+        list.sort(
+          (a, b) =>
+            new Date(b.lastMessageTime || b.updatedAt || b.createdAt || 0).getTime() -
+            new Date(a.lastMessageTime || a.updatedAt || a.createdAt || 0).getTime()
+        );
+        setPublicTeams(list);
+      },
+      () => {}
+    );
+    let unsubMem = () => {};
+    if (currentUser?.uid) {
+      unsubMem = onSnapshot(
+        collection(db, 'users', currentUser.uid, 'teamMemberships'),
+        (snap) => {
+          const ids = new Set<string>();
+          snap.forEach((d) => {
+            const data = d.data() as { teamId?: string };
+            ids.add(data.teamId || d.id);
+          });
+          setMyTeamIds(ids);
+        },
+        () => {}
+      );
+    }
+    return () => {
+      unsubTeams();
+      unsubMem();
+    };
+  }, [isOpen, currentUser?.uid]);
 
   const searchableUsers = useMemo(() => {
     return sortUsersWithPinnedFirst(
@@ -153,7 +210,67 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     });
   }, [allGroups, searchTerm]);
 
+  const matchingPublicTeams = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase().replace(/^@/, '');
+    const pubOnly = publicTeams.filter((tm) => tm.isPublic === true);
+    if (!q) return pubOnly.slice(0, 10);
+    const exact = pubOnly.filter(
+      (tm) =>
+        tm.name.toLowerCase().includes(q) ||
+        (tm.teamUsername || '').toLowerCase().includes(q) ||
+        (tm.description || '').toLowerCase().includes(q)
+    );
+    if (exact.length > 0) return exact;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return pubOnly.filter((tm) => {
+      const hay = `${tm.name} ${tm.teamUsername || ''} ${tm.description || ''}`.toLowerCase();
+      return tokens.some((tok) => hay.includes(tok));
+    });
+  }, [publicTeams, searchTerm]);
+
   if (!isOpen) return null;
+
+  const handleJoinPublicTeam = async (tm: Team) => {
+    if (!currentUser || !userProfile || !tm.isPublic || joiningTeamId) return;
+    const alreadyMember = tm.ownerId === currentUser.uid || myTeamIds.has(tm.teamId);
+    if (alreadyMember) {
+      onOpenTeam?.(tm);
+      onClose();
+      return;
+    }
+    setJoiningTeamId(tm.teamId);
+    try {
+      const now = new Date().toISOString();
+      const memberDoc: TeamMember = {
+        userId: userProfile.userId,
+        teamId: tm.teamId,
+        username: userProfile.username,
+        displayName: userProfile.displayName,
+        ...(userProfile.photoURL ? { photoURL: userProfile.photoURL } : {}),
+        role: 'member',
+        joinedAt: now,
+      };
+      await setDoc(doc(db, 'teams', tm.teamId, 'members', userProfile.userId), memberDoc);
+      await setDoc(doc(db, 'users', userProfile.userId, 'teamMemberships', tm.teamId), {
+        teamId: tm.teamId,
+        userId: userProfile.userId,
+        role: 'member',
+        joinedAt: now,
+      }).catch(() => {});
+      await updateDoc(doc(db, 'teams', tm.teamId), {
+        memberCount: increment(1),
+        updatedAt: now,
+      }).catch(() => {});
+      onOpenTeam?.({
+        ...tm,
+        memberCount: (tm.memberCount || 0) + 1,
+        updatedAt: now,
+      });
+      onClose();
+    } finally {
+      setJoiningTeamId(null);
+    }
+  };
 
   const handleJoinGroup = async (g: SocialGroup) => {
     if (!currentUser || joiningGroupId) return;
@@ -198,8 +315,13 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     userSearchResult.exactMatches.length === 0 &&
     postSearchResult.exactMatches.length === 0 &&
     matchingGroups.length === 0 &&
+    matchingPublicTeams.length === 0 &&
     (userSearchResult.similarMatches.length > 0 || postSearchResult.similarMatches.length > 0);
 
+  const showTeamsSection =
+    (activeFilter === 'all' || activeFilter === 'teams') &&
+    matchingPublicTeams.length > 0 &&
+    (hasQuery || activeFilter === 'teams');
   const showGroupsSection =
     (activeFilter === 'all' || activeFilter === 'groups') &&
     matchingGroups.length > 0 &&
@@ -215,10 +337,12 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     (activeFilter === 'all' &&
       usersToShow.length === 0 &&
       postsToShow.length === 0 &&
-      matchingGroups.length === 0) ||
+      matchingGroups.length === 0 &&
+      matchingPublicTeams.length === 0) ||
     (activeFilter === 'accounts' && usersToShow.length === 0) ||
     (activeFilter === 'posts' && postsToShow.length === 0) ||
-    (activeFilter === 'groups' && matchingGroups.length === 0);
+    (activeFilter === 'groups' && matchingGroups.length === 0) ||
+    (activeFilter === 'teams' && matchingPublicTeams.length === 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -228,7 +352,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
           <div className="flex items-center gap-2">
             <Search className="w-5 h-5 text-[#7560DF]" />
             <h2 className="font-bold text-base text-slate-900 dark:text-white">
-              Search Posts, Accounts & Groups
+              Search Posts, Accounts, Groups & Teams
             </h2>
           </div>
           <button
@@ -262,7 +386,7 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {(['all', 'posts', 'accounts', 'groups'] as const).map((tab) => (
+            {(['all', 'posts', 'accounts', 'groups', 'teams'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -279,7 +403,9 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
                   ? `${t('matchingPosts')} (${postsToShow.length})`
                   : tab === 'accounts'
                   ? `${t('matchingAccounts')} (${usersToShow.length})`
-                  : `Groups (${matchingGroups.length})`}
+                  : tab === 'groups'
+                  ? `Groups (${matchingGroups.length})`
+                  : `Public Teams (${matchingPublicTeams.length})`}
               </button>
             ))}
           </div>
@@ -306,6 +432,89 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
             </div>
           ) : (
             <>
+              {/* Matching Public Teams (Strictly Public Teams Only — Private Teams never exposed) */}
+              {showTeamsSection && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+                    <Globe className="w-3.5 h-3.5 text-[#7560DF]" />
+                    <span>Public Teams ({matchingPublicTeams.length})</span>
+                  </div>
+
+                  {matchingPublicTeams.map((tm) => {
+                    const isMember = Boolean(
+                      currentUser && (tm.ownerId === currentUser.uid || myTeamIds.has(tm.teamId))
+                    );
+                    return (
+                      <div
+                        key={tm.teamId}
+                        className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1a1633] border border-slate-100 dark:border-purple-950/40 flex items-center justify-between gap-3 hover:border-[#7560DF]/40 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenTeam?.(tm);
+                            onClose();
+                          }}
+                          className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="w-11 h-11 rounded-2xl overflow-hidden bg-gradient-to-tr from-[#7560DF] to-[#9E8CF8] text-white flex items-center justify-center shrink-0">
+                            {tm.photoURL ? (
+                              <img src={tm.photoURL} alt={tm.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <Layers className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                                {tm.name}
+                              </h4>
+                              {tm.teamUsername && (
+                                <span className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] shrink-0">
+                                  @{tm.teamUsername}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {(tm.memberCount || 1).toLocaleString()} {t('membersCount')}
+                              {tm.description ? ` · ${tm.description}` : ''}
+                            </p>
+                          </div>
+                        </button>
+
+                        {isMember ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenTeam?.(tm);
+                              onClose();
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-bold flex items-center gap-1 shrink-0"
+                          >
+                            <span>{t('joinedBadge')}</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={joiningTeamId === tm.teamId}
+                            onClick={() => handleJoinPublicTeam(tm)}
+                            className="px-3.5 py-2 rounded-xl bg-[#7560DF] hover:bg-[#624ec7] text-white text-xs font-bold flex items-center gap-1 shrink-0"
+                          >
+                            {joiningTeamId === tm.teamId ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Plus className="w-3.5 h-3.5" />
+                            )}
+                            <span>{t('joinTeam')}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Matching Groups (with Join -> Open Group) */}
               {showGroupsSection && (
                 <div className="space-y-2">

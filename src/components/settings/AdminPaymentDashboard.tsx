@@ -25,7 +25,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, onSnapshot, orderBy, query, limit } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -64,6 +64,22 @@ interface AdminPaymentDashboardProps {
 type DashboardTab = 'payments' | 'members' | 'history' | 'owner_config';
 type PaymentFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 type MemberFilter = 'ALL' | 'ACTIVE' | 'UPCOMING' | 'EXPIRED';
+
+function formatCleanDashboardError(err: unknown, fallback: string): string {
+  const msg = String((err as { message?: string })?.message || '').trim();
+  const code = String((err as { code?: string })?.code || '').trim().toLowerCase();
+  const lower = msg.toLowerCase();
+  if (
+    code === 'resource-exhausted' ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('free daily read units') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('resource-exhausted')
+  ) {
+    return 'Showing cached payment records while database read quota resets.';
+  }
+  return msg || fallback;
+}
 
 export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   isOpen,
@@ -146,7 +162,8 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
 
     const qPayments = query(
       collection(db, 'premium_payment_requests'),
-      orderBy('submittedAt', 'desc')
+      orderBy('submittedAt', 'desc'),
+      limit(150)
     );
     const unsubPayments = onSnapshot(
       qPayments,
@@ -156,13 +173,25 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
         setPayments(list);
       },
       (err) => {
-        setBannerError(
-          err?.message || 'Unable to load payment requests.'
-        );
+        const code = String((err as { code?: string })?.code || '').toLowerCase();
+        const lower = String((err as { message?: string })?.message || '').toLowerCase();
+        const isQuota =
+          code === 'resource-exhausted' ||
+          lower.includes('quota') ||
+          lower.includes('free daily read units');
+        if (isQuota) {
+          console.warn('Payment requests listener quota notice:', err);
+          return;
+        }
+        setBannerError(formatCleanDashboardError(err, 'Unable to load payment requests.'));
       }
     );
 
-    const qLogs = query(collection(db, 'paymentAuditLogs'), orderBy('createdAt', 'desc'));
+    const qLogs = query(
+      collection(db, 'paymentAuditLogs'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
     const unsubLogs = onSnapshot(
       qLogs,
       (snap) => {
@@ -484,7 +513,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
           : 'All subscription records are already up to date.'
       );
     } catch (err: any) {
-      setBannerError(err?.message || 'Failed to synchronize expired records.');
+      setBannerError(formatCleanDashboardError(err, 'Failed to synchronize expired records.'));
     }
   };
 

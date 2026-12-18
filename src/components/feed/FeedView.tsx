@@ -10,7 +10,8 @@ import {
   doc,
   deleteDoc,
   getDocs,
-  getDocsFromServer
+  getDocsFromServer,
+  limit
 } from 'firebase/firestore';
 import { Post, Story } from '../../types';
 import { isAudienceVisibleToUser, isUserOnlineNow } from '../../lib/socialHelpers';
@@ -111,8 +112,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
     const startedAt = Date.now();
     try {
-      const postsQ = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
-      const storiesQ = query(collection(db, 'stories'), orderBy('createdAt', 'desc'));
+      const postsQ = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
+      const storiesQ = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60));
 
       const [postsSnap, storiesSnap] = await Promise.all([
         getDocsFromServer(postsQ).catch(() => getDocs(postsQ)),
@@ -221,9 +222,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
     }
   };
 
-  // Real-time snapshot listener on posts (newest first)
+  // Real-time snapshot listener on posts (newest first, bounded)
   useEffect(() => {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const list: Post[] = [];
@@ -233,10 +234,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
       setPosts(list);
       setLoading(false);
     }, (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, 'posts');
-      } catch (err) {
-        console.warn('Posts listener notice:', err);
+      const code = String((error as { code?: string })?.code || '').toLowerCase();
+      if (code === 'resource-exhausted' || String((error as { message?: string })?.message || '').toLowerCase().includes('quota')) {
+        console.warn('Posts listener notice (quota):', error);
+      } else {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'posts');
+        } catch (err) {
+          console.warn('Posts listener notice:', err);
+        }
       }
       setLoading(false);
     });
@@ -246,7 +252,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   // Real-time snapshot listener on stories (auto-delete expired stories after 24h)
   useEffect(() => {
-    const q = query(collection(db, 'stories'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60));
     const unsub = onSnapshot(
       q,
       (snapshot) => {

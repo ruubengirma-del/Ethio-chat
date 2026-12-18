@@ -746,6 +746,8 @@ interface PersistedMediaMeta {
 }
 
 const persistedMediaMetaCache = new Map<string, PersistedMediaMeta>();
+const persistedMediaChunkCache = new Map<string, { buf: Buffer; cachedAt: number }>();
+const MAX_CHUNK_CACHE_ENTRIES = 48;
 const restoringFilesInFlight = new Map<string, Promise<void>>();
 
 function readFirestoreInt(field: any): number {
@@ -757,53 +759,85 @@ function readFirestoreInt(field: any): number {
 
 async function fetchPersistedMediaMeta(mediaId: string): Promise<PersistedMediaMeta | null> {
   const cached = persistedMediaMetaCache.get(mediaId);
-  if (cached && Date.now() - cached.cachedAt < 10 * 60 * 1000) {
+  if (cached && Date.now() - cached.cachedAt < 30 * 60 * 1000) {
     return cached;
   }
 
-  try {
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/mediaFiles/${encodeURIComponent(mediaId)}${firebaseApiKey ? `?key=${firebaseApiKey}` : ''}`;
-    const resp = await fetch(docUrl);
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as { fields?: Record<string, any> };
-    const fields = json?.fields;
-    if (!fields) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/mediaFiles/${encodeURIComponent(mediaId)}${firebaseApiKey ? `?key=${firebaseApiKey}` : ''}`;
+      const resp = await fetch(docUrl);
+      if (resp.status === 429 || resp.status >= 500) {
+        if (attempt === 0) {
+          await sleep(180);
+          continue;
+        }
+        return cached || null;
+      }
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as { fields?: Record<string, any> };
+      const fields = json?.fields;
+      if (!fields) return null;
 
-    const totalSize = readFirestoreInt(fields.totalSize);
-    const chunkSize = readFirestoreInt(fields.chunkSize);
-    const chunkCount = readFirestoreInt(fields.chunkCount);
-    const mimeType = String(fields.mimeType?.stringValue || 'video/mp4');
-    const fileName = String(fields.fileName?.stringValue || `${mediaId}.mp4`);
+      const totalSize = readFirestoreInt(fields.totalSize);
+      const chunkSize = readFirestoreInt(fields.chunkSize);
+      const chunkCount = readFirestoreInt(fields.chunkCount);
+      const mimeType = String(fields.mimeType?.stringValue || 'video/mp4');
+      const fileName = String(fields.fileName?.stringValue || `${mediaId}.mp4`);
 
-    if (totalSize <= 0 || chunkSize <= 0 || chunkCount <= 0) return null;
-    const meta: PersistedMediaMeta = {
-      mediaId,
-      fileName,
-      mimeType,
-      totalSize,
-      chunkSize,
-      chunkCount,
-      cachedAt: Date.now(),
-    };
-    persistedMediaMetaCache.set(mediaId, meta);
-    return meta;
-  } catch {
-    return null;
+      if (totalSize <= 0 || chunkSize <= 0 || chunkCount <= 0) return null;
+      const meta: PersistedMediaMeta = {
+        mediaId,
+        fileName,
+        mimeType,
+        totalSize,
+        chunkSize,
+        chunkCount,
+        cachedAt: Date.now(),
+      };
+      persistedMediaMetaCache.set(mediaId, meta);
+      return meta;
+    } catch {
+      if (attempt === 0) await sleep(180);
+    }
   }
+  return cached || null;
 }
 
 async function fetchPersistedMediaChunk(mediaId: string, chunkIndex: number): Promise<Buffer | null> {
-  try {
-    const chunkUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/mediaFiles/${encodeURIComponent(mediaId)}/chunks/${chunkIndex}${firebaseApiKey ? `?key=${firebaseApiKey}` : ''}`;
-    const resp = await fetch(chunkUrl);
-    if (!resp.ok) return null;
-    const json = (await resp.json()) as { fields?: Record<string, any> };
-    const b64 = json?.fields?.data?.bytesValue;
-    if (typeof b64 !== 'string' || !b64) return null;
-    return Buffer.from(b64, 'base64');
-  } catch {
-    return null;
+  const cacheKey = `${mediaId}:${chunkIndex}`;
+  const cached = persistedMediaChunkCache.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < 10 * 60 * 1000) {
+    return cached.buf;
   }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const chunkUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/mediaFiles/${encodeURIComponent(mediaId)}/chunks/${chunkIndex}${firebaseApiKey ? `?key=${firebaseApiKey}` : ''}`;
+      const resp = await fetch(chunkUrl);
+      if (resp.status === 429 || resp.status >= 500) {
+        if (attempt === 0) {
+          await sleep(180);
+          continue;
+        }
+        return null;
+      }
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as { fields?: Record<string, any> };
+      const b64 = json?.fields?.data?.bytesValue;
+      if (typeof b64 !== 'string' || !b64) return null;
+      const buf = Buffer.from(b64, 'base64');
+      if (persistedMediaChunkCache.size >= MAX_CHUNK_CACHE_ENTRIES) {
+        const oldestKey = persistedMediaChunkCache.keys().next().value;
+        if (oldestKey) persistedMediaChunkCache.delete(oldestKey);
+      }
+      persistedMediaChunkCache.set(cacheKey, { buf, cachedAt: Date.now() });
+      return buf;
+    } catch {
+      if (attempt === 0) await sleep(180);
+    }
+  }
+  return null;
 }
 
 function triggerBackgroundDiskRestore(fileId: string, meta: PersistedMediaMeta) {
@@ -814,7 +848,7 @@ function triggerBackgroundDiskRestore(fileId: string, meta: PersistedMediaMeta) 
   const job = (async () => {
     try {
       await fs.promises.writeFile(partPath, Buffer.alloc(0));
-      const BATCH_SIZE = 8;
+      const BATCH_SIZE = 4;
       for (let i = 0; i < meta.chunkCount; i += BATCH_SIZE) {
         const indices: number[] = [];
         const end = Math.min(i + BATCH_SIZE, meta.chunkCount);
@@ -2292,7 +2326,7 @@ app.post('/api/subscription/authorize-review', async (req, res) => {
   }
 
   if (decision === 'APPROVED' && targetUserId) {
-    verifiedSubscriptionCache.set(targetUserId, {
+    setCachedVerifiedSubscription(targetUserId, {
       active: true,
       expiresAtMs: expiresDate.getTime(),
       checkedAt: Date.now(),
@@ -2444,7 +2478,7 @@ async function processSubscriptionLifecycleRecord(params: {
 
     if (!updatedSub) return 'unchanged';
 
-    verifiedSubscriptionCache.set(userId, {
+    setCachedVerifiedSubscription(userId, {
       active: false,
       expiresAtMs,
       checkedAt: Date.now(),
@@ -2581,6 +2615,17 @@ async function processSubscriptionLifecycleRecord(params: {
   return 'unchanged';
 }
 
+const LIFECYCLE_SYNC_COOLDOWN_MS = 15 * 60 * 1000;
+let lastLifecycleSyncAtMs = 0;
+let lastLifecycleSyncResponse: {
+  ok: boolean;
+  checked: number;
+  expiredCount: number;
+  reminded7dCount: number;
+  reminded1dCount: number;
+  evaluatedAt: string;
+} | null = null;
+
 app.post('/api/subscription/sync-lifecycle', async (req, res) => {
   const verified = await verifySubscriptionCaller(req);
   if (!verified.ok) {
@@ -2613,6 +2658,16 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
     effectiveNowMs = parsedSim;
   }
 
+  if (
+    !rawSimIso &&
+    !targetUserId &&
+    lastLifecycleSyncResponse &&
+    effectiveNowMs - lastLifecycleSyncAtMs < LIFECYCLE_SYNC_COOLDOWN_MS
+  ) {
+    res.json({ ...lastLifecycleSyncResponse, throttled: true });
+    return;
+  }
+
   try {
     const docs: Array<{ name: string; fields?: Record<string, any> }> = [];
     if (targetUserId) {
@@ -2620,6 +2675,18 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
       const oneResp = await fetch(oneUrl, {
         headers: { Authorization: `Bearer ${verified.idToken}` },
       });
+      if (oneResp.status === 429) {
+        res.json({
+          ok: true,
+          skippedDueToQuota: true,
+          checked: 0,
+          expiredCount: 0,
+          reminded7dCount: 0,
+          reminded1dCount: 0,
+          evaluatedAt: new Date(effectiveNowMs).toISOString(),
+        });
+        return;
+      }
       if (oneResp.ok) {
         docs.push((await oneResp.json()) as { name: string; fields?: Record<string, any> });
       }
@@ -2628,6 +2695,19 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
       const listResp = await fetch(listUrl, {
         headers: { Authorization: `Bearer ${verified.idToken}` },
       });
+      if (listResp.status === 429) {
+        lastLifecycleSyncAtMs = effectiveNowMs;
+        res.json({
+          ok: true,
+          skippedDueToQuota: true,
+          checked: 0,
+          expiredCount: 0,
+          reminded7dCount: 0,
+          reminded1dCount: 0,
+          evaluatedAt: new Date(effectiveNowMs).toISOString(),
+        });
+        return;
+      }
       if (!listResp.ok) {
         const errText = await listResp.text();
         res.status(listResp.status).json({ error: errText || 'Unable to query subscriptions.' });
@@ -2653,6 +2733,16 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
         readRestNumber(f, 'expiresAtMs') ||
         (expiresAtIso ? new Date(expiresAtIso).getTime() : 0);
 
+      // Warm Verified subscription disk cache from lifecycle sweep without extra reads
+      if (uid && !rawSimIso) {
+        const validity = parseSubscriptionValidity(f);
+        setCachedVerifiedSubscription(uid, {
+          active: validity.active,
+          expiresAtMs: validity.expiresAtMs,
+          checkedAt: Date.now(),
+        });
+      }
+
       const outcome = await processSubscriptionLifecycleRecord({
         userId: uid,
         username: readRestString(f, 'username') || 'user',
@@ -2676,14 +2766,19 @@ app.post('/api/subscription/sync-lifecycle', async (req, res) => {
       else if (outcome === 'reminded_1d') reminded1dCount += 1;
     }
 
-    res.json({
+    const resultPayload = {
       ok: true,
       checked: docs.length,
       expiredCount,
       reminded7dCount,
       reminded1dCount,
       evaluatedAt: new Date(effectiveNowMs).toISOString(),
-    });
+    };
+    if (!rawSimIso && !targetUserId) {
+      lastLifecycleSyncAtMs = effectiveNowMs;
+      lastLifecycleSyncResponse = resultPayload;
+    }
+    res.json(resultPayload);
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Subscription lifecycle sync failed.',
@@ -2711,8 +2806,118 @@ interface CachedVerifiedSubscription {
   checkedAt: number;
 }
 
-const VERIFIED_SUB_CACHE_TTL_MS = 10 * 60 * 1000;
-const verifiedSubscriptionCache = new Map<string, CachedVerifiedSubscription>();
+const VERIFIED_SUB_ACTIVE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const VERIFIED_SUB_NEGATIVE_CACHE_TTL_MS = 2 * 60 * 1000;
+const VERIFIED_CACHE_FILE = path.resolve(process.cwd(), 'uploads', '.verified-subs-cache.json');
+const VERIFIED_HMAC_FILE = path.resolve(process.cwd(), 'uploads', '.verified-hmac-secret');
+
+function loadOrCreateVerifiedHmacSecret(): string {
+  try {
+    if (fs.existsSync(VERIFIED_HMAC_FILE)) {
+      const existing = fs.readFileSync(VERIFIED_HMAC_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const created = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(VERIFIED_HMAC_FILE, created, { mode: 0o600 });
+    return created;
+  } catch {
+    return crypto.createHash('sha256').update(`${firebaseProjectId}:${firestoreDatabaseId}:ethio-chat-verified`).digest('hex');
+  }
+}
+
+const VERIFIED_HMAC_SECRET = loadOrCreateVerifiedHmacSecret();
+
+function loadVerifiedSubCacheFromDisk(): Map<string, CachedVerifiedSubscription> {
+  const map = new Map<string, CachedVerifiedSubscription>();
+  try {
+    if (!fs.existsSync(VERIFIED_CACHE_FILE)) return map;
+    const raw = fs.readFileSync(VERIFIED_CACHE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, CachedVerifiedSubscription>;
+    if (parsed && typeof parsed === 'object') {
+      const now = Date.now();
+      for (const [uid, entry] of Object.entries(parsed)) {
+        if (
+          entry &&
+          typeof entry.active === 'boolean' &&
+          typeof entry.expiresAtMs === 'number' &&
+          typeof entry.checkedAt === 'number'
+        ) {
+          if (!entry.expiresAtMs || entry.expiresAtMs > now) {
+            map.set(uid, entry);
+          }
+        }
+      }
+    }
+  } catch {
+    // start with empty cache if unreadable
+  }
+  return map;
+}
+
+const verifiedSubscriptionCache = loadVerifiedSubCacheFromDisk();
+let verifiedCacheFlushTimer: NodeJS.Timeout | null = null;
+
+function schedulePersistVerifiedSubCache() {
+  if (verifiedCacheFlushTimer) return;
+  verifiedCacheFlushTimer = setTimeout(() => {
+    verifiedCacheFlushTimer = null;
+    try {
+      const obj: Record<string, CachedVerifiedSubscription> = {};
+      for (const [k, v] of verifiedSubscriptionCache.entries()) {
+        obj[k] = v;
+      }
+      fs.promises.writeFile(VERIFIED_CACHE_FILE, JSON.stringify(obj), 'utf8').catch(() => {});
+    } catch {
+      // ignore disk write failure
+    }
+  }, 250);
+}
+
+function setCachedVerifiedSubscription(uid: string, entry: CachedVerifiedSubscription) {
+  verifiedSubscriptionCache.set(uid, entry);
+  schedulePersistVerifiedSubCache();
+}
+
+function createVerifiedProofToken(uid: string, expiresAtMs: number): string {
+  const effectiveExp = expiresAtMs > Date.now() ? expiresAtMs : Date.now() + VERIFIED_SUB_ACTIVE_CACHE_TTL_MS;
+  const payload = Buffer.from(
+    JSON.stringify({ uid, exp: effectiveExp, iat: Date.now() }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', VERIFIED_HMAC_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyVerifiedProofToken(token: string, expectedUid: string): { valid: boolean; expiresAtMs: number } {
+  try {
+    const clean = String(token || '').trim();
+    const parts = clean.split('.');
+    if (parts.length !== 2) return { valid: false, expiresAtMs: 0 };
+    const [payloadB64, sigB64] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', VERIFIED_HMAC_SECRET)
+      .update(payloadB64)
+      .digest('base64url');
+    const a = Buffer.from(sigB64);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, expiresAtMs: 0 };
+    }
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      exp?: number;
+    };
+    if (!decoded || decoded.uid !== expectedUid || !decoded.exp || decoded.exp <= Date.now()) {
+      return { valid: false, expiresAtMs: 0 };
+    }
+    return { valid: true, expiresAtMs: decoded.exp };
+  } catch {
+    return { valid: false, expiresAtMs: 0 };
+  }
+}
 
 function readRestBool(fields: Record<string, any>, key: string): boolean {
   return fields?.[key]?.booleanValue === true;
@@ -2817,7 +3022,7 @@ async function fetchSubscriptionFieldsForVerifiedUid(
     }
   }
 
-  // 1. Direct REST GET on subscriptions/{uid} (allow read: if true; pass Bearer token when available)
+  // 1. Direct REST GET on subscriptions/{uid} (1 single read — subscriptions are always keyed by uid)
   const subDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/subscriptions/${encodeURIComponent(uid)}${keySuffix}`;
   try {
     const resp = await fetch(subDocUrl, { headers: authHeaders });
@@ -2844,48 +3049,7 @@ async function fetchSubscriptionFieldsForVerifiedUid(
     console.warn('[VerifiedCheck] GET subscriptions error:', err instanceof Error ? err.message : err);
   }
 
-  // 2. Fallback structuredQuery by userId field on subscriptions (with Bearer token when present)
-  try {
-    const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents:runQuery${keySuffix}`;
-    const qResp = await fetch(queryUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'subscriptions' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'userId' },
-              op: 'EQUAL',
-              value: { stringValue: uid },
-            },
-          },
-          limit: 10,
-        },
-      }),
-    });
-    if (qResp.status === 429) {
-      const errSnippet = await qResp.text().catch(() => '');
-      return { kind: 'quota_exceeded', detail: errSnippet.slice(0, 300) };
-    }
-    if (qResp.ok) {
-      const rows = (await qResp.json()) as Array<{ document?: { fields?: Record<string, any> } }>;
-      const docs = (Array.isArray(rows) ? rows : [])
-        .map((r) => r.document?.fields)
-        .filter((f): f is Record<string, any> => Boolean(f));
-      if (docs.length > 0) {
-        const activeMatch = docs.find((f) => parseSubscriptionValidity(f).active);
-        return { kind: 'sub', fields: activeMatch || docs[0] };
-      }
-    }
-  } catch {
-    // continue to users/{uid} fallback
-  }
-
-  // 3. Fallback GET users/{uid} (Owner/Admin-protected Verified fields in firestore.rules)
+  // 2. Fallback GET users/{uid} ONLY when subscriptions/{uid} does not exist (404)
   try {
     const userDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users/${encodeURIComponent(uid)}${keySuffix}`;
     const uResp = await fetch(userDocUrl, { headers: authHeaders });
@@ -2909,24 +3073,47 @@ async function fetchSubscriptionFieldsForVerifiedUid(
 async function checkActiveVerifiedSubscriptionForUid(
   uid: string,
   idToken: string,
-  messages?: { required?: string; expired?: string }
-): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
+  messages?: { required?: string; expired?: string },
+  proofToken?: string
+): Promise<
+  | { ok: true; expiresAtMs: number }
+  | { ok: false; status: number; code: string; error: string }
+> {
   const now = Date.now();
   const cached = verifiedSubscriptionCache.get(uid);
   if (
     cached &&
-    now - cached.checkedAt < VERIFIED_SUB_CACHE_TTL_MS &&
     cached.active &&
+    now - cached.checkedAt < VERIFIED_SUB_ACTIVE_CACHE_TTL_MS &&
     (!cached.expiresAtMs || cached.expiresAtMs > now)
   ) {
-    return { ok: true };
+    return { ok: true, expiresAtMs: cached.expiresAtMs || now + VERIFIED_SUB_ACTIVE_CACHE_TTL_MS };
+  }
+  if (cached && !cached.active && now - cached.checkedAt < VERIFIED_SUB_NEGATIVE_CACHE_TTL_MS) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'VERIFIED_SUBSCRIPTION_REQUIRED',
+      error: messages?.required || 'An active Verified subscription is required to use this feature.',
+    };
   }
 
   const lookup = await fetchSubscriptionFieldsForVerifiedUid(uid, idToken);
 
   if (lookup.kind === 'quota_exceeded' || lookup.kind === 'unavailable') {
     if (cached && cached.active && (!cached.expiresAtMs || cached.expiresAtMs > now)) {
-      return { ok: true };
+      return { ok: true, expiresAtMs: cached.expiresAtMs };
+    }
+    if (proofToken) {
+      const verifiedProof = verifyVerifiedProofToken(proofToken, uid);
+      if (verifiedProof.valid) {
+        setCachedVerifiedSubscription(uid, {
+          active: true,
+          expiresAtMs: verifiedProof.expiresAtMs,
+          checkedAt: now,
+        });
+        return { ok: true, expiresAtMs: verifiedProof.expiresAtMs };
+      }
     }
     const dbConsoleUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`;
     if (lookup.kind === 'quota_exceeded') {
@@ -2947,7 +3134,7 @@ async function checkActiveVerifiedSubscriptionForUid(
 
   if (lookup.kind === 'sub') {
     const validity = parseSubscriptionValidity(lookup.fields);
-    verifiedSubscriptionCache.set(uid, {
+    setCachedVerifiedSubscription(uid, {
       active: validity.active,
       expiresAtMs: validity.expiresAtMs,
       checkedAt: now,
@@ -2962,21 +3149,21 @@ async function checkActiveVerifiedSubscriptionForUid(
           'Your Verified subscription has expired or is inactive. Renew your subscription to restore access.',
       };
     }
-    return { ok: true };
+    return { ok: true, expiresAtMs: validity.expiresAtMs || now + VERIFIED_SUB_ACTIVE_CACHE_TTL_MS };
   }
 
   if (lookup.kind === 'user') {
     const userValidity = parseUserDocVerifiedValidity(lookup.fields);
     if (userValidity.active) {
-      verifiedSubscriptionCache.set(uid, {
+      setCachedVerifiedSubscription(uid, {
         active: true,
         expiresAtMs: userValidity.expiresAtMs,
         checkedAt: now,
       });
-      return { ok: true };
+      return { ok: true, expiresAtMs: userValidity.expiresAtMs || now + VERIFIED_SUB_ACTIVE_CACHE_TTL_MS };
     }
     if (userValidity.foundVerifiedFields) {
-      verifiedSubscriptionCache.set(uid, {
+      setCachedVerifiedSubscription(uid, {
         active: false,
         expiresAtMs: userValidity.expiresAtMs,
         checkedAt: now,
@@ -2992,7 +3179,7 @@ async function checkActiveVerifiedSubscriptionForUid(
     }
   }
 
-  verifiedSubscriptionCache.set(uid, {
+  setCachedVerifiedSubscription(uid, {
     active: false,
     expiresAtMs: 0,
     checkedAt: now,
@@ -3017,13 +3204,42 @@ async function requireActiveVerifiedCaller(
     return { ok: false, status: verified.status, error: verified.error };
   }
 
-  const subCheck = await checkActiveVerifiedSubscriptionForUid(verified.uid, verified.idToken);
+  const proofHeader = String(req.headers['x-verified-proof'] || req.body?.verifiedProof || '').trim();
+  const subCheck = await checkActiveVerifiedSubscriptionForUid(
+    verified.uid,
+    verified.idToken,
+    undefined,
+    proofHeader || undefined
+  );
   if (!subCheck.ok) {
     return subCheck;
   }
 
   return { ok: true, uid: verified.uid, email: verified.email, idToken: verified.idToken };
 }
+
+app.post('/api/subscription/verified-token', async (req, res) => {
+  const verified = await verifySubscriptionCaller(req);
+  if (!verified.ok) {
+    res.status(verified.status).json({ error: verified.error });
+    return;
+  }
+
+  const proofHeader = String(req.headers['x-verified-proof'] || req.body?.verifiedProof || '').trim();
+  const subCheck = await checkActiveVerifiedSubscriptionForUid(
+    verified.uid,
+    verified.idToken,
+    undefined,
+    proofHeader || undefined
+  );
+  if (!subCheck.ok) {
+    res.status(subCheck.status).json({ error: subCheck.error, code: subCheck.code });
+    return;
+  }
+
+  const proofToken = createVerifiedProofToken(verified.uid, subCheck.expiresAtMs);
+  res.json({ ok: true, proofToken, expiresAtMs: subCheck.expiresAtMs });
+});
 
 app.post('/api/verified-benefits/settings', async (req, res) => {
   const authCheck = await requireActiveVerifiedCaller(req);
