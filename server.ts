@@ -1283,6 +1283,91 @@ app.post('/api/auth/complete-password-reset', async (req, res) => {
   }
 });
 
+// 3a-2. In-app Password Change for signed-in users (avoids Chrome OAuth popup on Google/TWA accounts)
+app.post('/api/auth/change-password', async (req, res) => {
+  const authHeader = String(req.headers.authorization || '');
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!idToken) {
+    res.status(401).json({ ok: false, error: 'Authentication token is required.' });
+    return;
+  }
+
+  const pwError = validateServerStrongPassword(newPassword);
+  if (pwError) {
+    res.status(400).json({ ok: false, error: pwError });
+    return;
+  }
+
+  if (!adminReady) {
+    res.status(200).json({ ok: false, code: 'CLIENT_UPDATE_REQUIRED' });
+    return;
+  }
+
+  let uid = '';
+  try {
+    const decoded = await getAdminAuth(getApp()).verifyIdToken(idToken);
+    uid = decoded.uid;
+  } catch (err: any) {
+    res.status(401).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Invalid or expired session token.',
+    });
+    return;
+  }
+
+  if (!adminCredentialsAvailable) {
+    res.status(200).json({ ok: false, code: 'CLIENT_UPDATE_REQUIRED' });
+    return;
+  }
+
+  try {
+    const adminAuth = getAdminAuth(getApp());
+    await adminAuth.updateUser(uid, { password: newPassword });
+    const nextPasswordVersion = Date.now();
+    try {
+      const adminDb = getAdminFirestore(getApp(), firestoreDatabaseId);
+      await adminDb.collection('users').doc(uid).set(
+        {
+          passwordVersion: nextPasswordVersion,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch {
+      const patchUrl = `https://firestore.googleapis.com/v1/projects/${firebaseProjectId}/databases/${firestoreDatabaseId}/documents/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=passwordVersion&updateMask.fieldPaths=updatedAt${firebaseApiKey ? `&key=${firebaseApiKey}` : ''}`;
+      await fetch(patchUrl, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            passwordVersion: { integerValue: String(nextPasswordVersion) },
+            updatedAt: { stringValue: new Date().toISOString() },
+          },
+        }),
+      }).catch(() => {});
+    }
+    res.json({ ok: true, passwordVersion: nextPasswordVersion });
+  } catch (err: any) {
+    const errCode = String(err?.code || '');
+    const msg = String(err?.message || '').toLowerCase();
+    const isIamOrPerm =
+      errCode.includes('internal-error') ||
+      errCode.includes('permission') ||
+      msg.includes('credential') ||
+      msg.includes('permission');
+    if (isIamOrPerm) {
+      res.status(200).json({ ok: false, code: 'CLIENT_UPDATE_REQUIRED' });
+      return;
+    }
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update password.',
+    });
+  }
+});
+
 // 3b. Seamless saved-account switching custom token (when Firebase Admin credentials are available)
 app.post('/api/auth/custom-token', async (req, res) => {
   const uid = String(req.body?.uid || '').trim();

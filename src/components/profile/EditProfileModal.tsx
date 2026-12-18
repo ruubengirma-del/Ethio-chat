@@ -10,6 +10,7 @@ import {
 } from '../../lib/otpFlowPersistence';
 import { useBackHandler } from '../../lib/backNavigation';
 import { VERIFIED_NAME_COLORS } from '../../lib/verifiedNameColors';
+import { preloadGoogleIdentity, renderInAppGoogleButton } from '../../lib/googleIdentity';
 import { StyledUserName } from '../common/StyledUserName';
 import { 
   X, 
@@ -48,6 +49,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
     verifyEmailChangeCode,
     requiresFreshGoogleReauth,
     reauthenticateWithGoogle,
+    reauthenticateWithGoogleCredential,
+    hasPasswordProvider,
+    resetPassword,
     isUserGoldVerified,
     updateVerifiedBenefits,
     promptSessionRefresh,
@@ -94,9 +98,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
   const [emailChangedBanner, setEmailChangedBanner] = useState<string | null>(null);
   const [needsEmailReauthPw, setNeedsEmailReauthPw] = useState(false);
   const [needsEmailGoogleReauth, setNeedsEmailGoogleReauth] = useState(false);
+  const [needsInAppPwReauth, setNeedsInAppPwReauth] = useState(false);
+  const [isSendingPwResetLink, setIsSendingPwResetLink] = useState(false);
+  const [pwResetLinkNotice, setPwResetLinkNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const pwGoogleBtnRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
   const initializedUidRef = useRef<string | null>(null);
 
@@ -135,10 +143,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
     setNeedsRecentLoginPw(false);
     setNeedsEmailReauthPw(false);
     setNeedsEmailGoogleReauth(false);
+    setNeedsInAppPwReauth(false);
+    setPwResetLinkNotice(null);
     setEmailChangedBanner(null);
     setUsernameStatus('idle');
     setErrorMsg(null);
     setSuccessMsg(null);
+    void preloadGoogleIdentity();
 
     if (pending) {
       setEmail(pending.newEmail || userProfile.email || '');
@@ -187,6 +198,67 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
       window.clearTimeout(timer);
     };
   }, [isOpen, username, userProfile, checkUsernameAvailability]);
+
+  const performSaveUpdates = async () => {
+    if (!userProfile) return;
+    const cleanUsername = username.trim().replace(/^@+/, '').toLowerCase();
+    const typedNormalized = email.trim().toLowerCase();
+    const oldNorm = (userProfile.email || '').trim().toLowerCase();
+    const emailChanged = Boolean(typedNormalized && typedNormalized !== oldNorm);
+
+    await updateUserProfileData({
+      username: cleanUsername,
+      displayName,
+      bio,
+      email: typedNormalized,
+      emailChangeToken: emailChanged ? verifiedEmailChange?.token : undefined,
+      photoURL,
+      coverURL,
+      currentPassword: currentPassword || undefined,
+      newPassword: newPassword || undefined,
+    });
+    if (isUserGoldVerified(userProfile.userId)) {
+      const nameColorChanged = verifiedNameColor !== (userProfile.verifiedNameColor || 'default');
+      const videoChanged = profileVideoUrl !== (userProfile.profileVideoUrl || '');
+      if (nameColorChanged || videoChanged) {
+        await updateVerifiedBenefits({
+          verifiedNameColor,
+          profileVideoUrl,
+          profileVideoDuration,
+        });
+      }
+    }
+    clearPendingEmailChangeFlow();
+    setNeedsInAppPwReauth(false);
+    setSuccessMsg('Profile updated successfully!');
+    setTimeout(() => {
+      onClose();
+    }, 900);
+  };
+
+  useEffect(() => {
+    if (!isOpen || !needsInAppPwReauth) return;
+    let cancelled = false;
+    preloadGoogleIdentity().then((ready) => {
+      if (cancelled || !ready || !pwGoogleBtnRef.current) return;
+      renderInAppGoogleButton(pwGoogleBtnRef.current, async (idToken) => {
+        if (cancelled) return;
+        setIsSaving(true);
+        setErrorMsg(null);
+        try {
+          await reauthenticateWithGoogleCredential(idToken);
+          await performSaveUpdates();
+        } catch (err: any) {
+          setErrorMsg(err?.message || 'Could not complete in-app verification.');
+        } finally {
+          if (!cancelled) setIsSaving(false);
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, needsInAppPwReauth]);
 
   if (!isOpen || !userProfile) return null;
 
@@ -455,33 +527,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
     }
 
     try {
-      await updateUserProfileData({
-        username: cleanUsername,
-        displayName,
-        bio,
-        email: typedNormalizedEmail,
-        emailChangeToken: isEmailChanged ? verifiedEmailChange?.token : undefined,
-        photoURL,
-        coverURL,
-        currentPassword: currentPassword || undefined,
-        newPassword: newPassword || undefined,
-      });
-      if (isUserGoldVerified(userProfile.userId)) {
-        const nameColorChanged = verifiedNameColor !== (userProfile.verifiedNameColor || 'default');
-        const videoChanged = profileVideoUrl !== (userProfile.profileVideoUrl || '');
-        if (nameColorChanged || videoChanged) {
-          await updateVerifiedBenefits({
-            verifiedNameColor,
-            profileVideoUrl,
-            profileVideoDuration,
-          });
-        }
-      }
-      clearPendingEmailChangeFlow();
-      setSuccessMsg('Profile updated successfully!');
-      setTimeout(() => {
-        onClose();
-      }, 900);
+      await performSaveUpdates();
     } catch (err: any) {
       const code = String(err?.code || '');
       const msg = err?.message || '';
@@ -492,6 +538,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
       } else if (msg.includes('USERNAME_ALREADY_IN_USE')) {
         setUsernameStatus('taken');
         setErrorMsg(t('usernameAlreadyInUse'));
+      } else if (code === 'IN_APP_PW_GOOGLE_REAUTH_REQUIRED' || msg === 'IN_APP_PW_GOOGLE_REAUTH_REQUIRED') {
+        setNeedsInAppPwReauth(true);
+        setErrorMsg(null);
       } else if (code === 'GOOGLE_REAUTH_REQUIRED' || msg === 'GOOGLE_REAUTH_REQUIRED') {
         setNeedsEmailGoogleReauth(true);
         setEmailStepError(t('googleReauthRequiredNotice'));
@@ -508,6 +557,24 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
       }
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSendInAppPasswordEmailLink = async () => {
+    const targetEmail = (userProfile?.email || '').trim();
+    if (!targetEmail || isSendingPwResetLink) return;
+    setIsSendingPwResetLink(true);
+    setPwResetLinkNotice(null);
+    setErrorMsg(null);
+    try {
+      await resetPassword(targetEmail);
+      setPwResetLinkNotice(
+        `Password link sent to ${targetEmail}. Open it to finish setting your new password.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not send password email link.');
+    } finally {
+      setIsSendingPwResetLink(false);
     }
   };
 
@@ -1005,17 +1072,33 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
               <span>{t('changePasswordLabel')}</span>
             </div>
 
-            {(newPassword.length > 0 || needsRecentLoginPw) && (
+            {!hasPasswordProvider && newPassword.length > 0 && !needsRecentLoginPw && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Set an app password so you can also sign in with your email and password.
+              </p>
+            )}
+
+            {((hasPasswordProvider && newPassword.length > 0) || needsRecentLoginPw) && (
               <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Current Password (for security verification)
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Current Password (for security verification)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isSendingPwResetLink}
+                    onClick={handleSendInAppPasswordEmailLink}
+                    className="text-[11px] font-semibold text-[#7560DF] hover:underline disabled:opacity-50"
+                  >
+                    {isSendingPwResetLink ? 'Sending...' : 'Forgot? Email link'}
+                  </button>
+                </div>
                 <div className="relative">
                   <input
                     type={showCurrentPw ? 'text' : 'password'}
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Enter current password if prompted"
+                    placeholder="Enter current password"
                     className="w-full pl-3.5 pr-9 py-2 rounded-xl bg-white dark:bg-[#16132b] border border-slate-200 dark:border-purple-950/60 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-[#7560DF] placeholder:text-slate-400"
                   />
                   <button
@@ -1086,6 +1169,48 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({ isOpen, onCl
                   </span>
                 </div>
               </>
+            )}
+
+            {needsInAppPwReauth && (
+              <div className="p-3 rounded-2xl bg-[#7560DF]/10 dark:bg-[#16132b] border border-[#7560DF]/35 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#7560DF] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Confirm in-app to save your new password
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Tap below to confirm your Google account inside the app, or send a password link to {userProfile.email}.
+                    </p>
+                  </div>
+                </div>
+                <div ref={pwGoogleBtnRef} className="flex justify-center min-h-[42px]" />
+                <button
+                  type="button"
+                  disabled={isSendingPwResetLink}
+                  onClick={handleSendInAppPasswordEmailLink}
+                  className="w-full py-2 px-3 rounded-xl bg-white dark:bg-[#201c38] border border-[#7560DF]/30 text-[#7560DF] dark:text-[#B09EFC] font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-[#7560DF]/10 disabled:opacity-60 transition-colors"
+                >
+                  {isSendingPwResetLink ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Sending Link...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Send Password Link to Email</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {pwResetLinkNotice && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>{pwResetLinkNotice}</span>
+              </div>
             )}
           </div>
 

@@ -82,6 +82,7 @@ import {
   assertDeviceCanCreateAccount,
   recordDeviceCreatedAccount,
 } from '../lib/deviceAccountLimit';
+import { promptInAppGoogleChooser } from '../lib/googleIdentity';
 
 const SAVED_ACCOUNTS_KEY = 'ethio_chat_saved_accounts_v1';
 const LOCAL_SESSION_KEY = 'ethio_chat_local_session';
@@ -145,6 +146,8 @@ interface AuthContextType {
   verifyEmailChangeCode: (newEmail: string, code: string) => Promise<string>;
   requiresFreshGoogleReauth: () => boolean;
   reauthenticateWithGoogle: () => Promise<void>;
+  reauthenticateWithGoogleCredential: (idToken: string) => Promise<void>;
+  hasPasswordProvider: boolean;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   updateUserProfileData: (updates: {
@@ -1978,8 +1981,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return !lastSignInMs || Date.now() - lastSignInMs > 4 * 60 * 1000;
   };
 
-  // Must be invoked synchronously at the very start of a click handler (before any await)
-  // so browsers do not block the Google re-auth popup with auth/popup-blocked.
+  const reauthenticateWithGoogleCredential = async (idToken: string): Promise<void> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      throw new Error('Please sign in once to verify your session.');
+    }
+    const cred = GoogleAuthProvider.credential(idToken);
+    try {
+      await reauthenticateWithCredential(fbUser, cred);
+      await backupCurrentFirebaseSession(fbUser).catch(() => {});
+    } catch (err: any) {
+      if (err?.code === 'auth/user-mismatch') {
+        const expectedEmail = userProfile?.email || fbUser.email || 'this account';
+        throw new Error(`Please select the Google account for ${expectedEmail}.`);
+      }
+      throw err;
+    }
+  };
+
+  // Prefer in-app Google One Tap / FedCM credential first so users stay inside the app.
   const reauthenticateWithGoogle = async (): Promise<void> => {
     const fbUser = auth.currentUser;
     if (!fbUser) {
@@ -1988,6 +2008,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
     try {
+      const gisRes = await promptInAppGoogleChooser().catch(() => ({
+        status: 'unavailable' as const,
+      }));
+      if (gisRes.status === 'credential') {
+        await reauthenticateWithGoogleCredential(gisRes.idToken);
+        return;
+      }
+      if (gisRes.status === 'dismissed') {
+        throw new Error('Google verification window was closed. Tap the button again to confirm.');
+      }
       await reauthenticateWithPopup(fbUser, new GoogleAuthProvider());
       await backupCurrentFirebaseSession(fbUser).catch(() => {});
     } catch (err: any) {
@@ -2602,10 +2632,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(pwCheck.error || 'Password does not meet security requirements.');
       }
 
-      const activeFirebaseUser =
+      let activeFirebaseUser =
         auth.currentUser && auth.currentUser.uid === currentUser.uid
           ? auth.currentUser
           : null;
+      if (!activeFirebaseUser) {
+        const restored = await restoreAccountFirebaseSession(currentUser.uid).catch(() => null);
+        if (restored && restored.uid === currentUser.uid) {
+          activeFirebaseUser = restored;
+        }
+      }
       if (!activeFirebaseUser) {
         throw new Error(
           'Please sign in once with your password or Google to verify your session before changing your password.'
@@ -2613,11 +2649,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const authEmail = (userProfile.email || activeFirebaseUser.email || '').trim().toLowerCase();
-      const hasPasswordProvider = activeFirebaseUser.providerData?.some(
-        (p) => p.providerId === 'password'
+      const userHasPwProvider = Boolean(
+        activeFirebaseUser.providerData?.some((p) => p.providerId === 'password')
+      );
+      const userHasGoogleProvider = Boolean(
+        activeFirebaseUser.providerData?.some((p) => p.providerId === 'google.com')
       );
 
-      if (updates.currentPassword && authEmail && hasPasswordProvider) {
+      if (updates.currentPassword && authEmail && userHasPwProvider) {
         try {
           const cred = EmailAuthProvider.credential(authEmail, updates.currentPassword);
           await reauthenticateWithCredential(activeFirebaseUser, cred);
@@ -2632,22 +2671,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      let serverPwVersion: number | null = null;
+      let updatedViaServerAdmin = false;
+
       try {
         await updatePassword(activeFirebaseUser, updates.newPassword);
       } catch (pwErr: any) {
-        if (pwErr?.code === 'auth/requires-recent-login') {
-          if (!hasPasswordProvider && activeFirebaseUser.providerData?.some((p) => p.providerId === 'google.com')) {
-            await reauthenticateWithPopup(activeFirebaseUser, new GoogleAuthProvider());
-            await updatePassword(activeFirebaseUser, updates.newPassword);
-          } else {
-            throw new Error('Please enter your Current Password above to confirm your password change.');
+        if (
+          pwErr?.code === 'auth/requires-recent-login' ||
+          pwErr?.code === 'auth/operation-not-allowed'
+        ) {
+          if (!userHasPwProvider || updates.currentPassword) {
+            try {
+              const idToken = await activeFirebaseUser.getIdToken(true);
+              if (idToken) {
+                const pwResp = await fetch('/api/auth/change-password', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${idToken}`,
+                  },
+                  body: JSON.stringify({ newPassword: updates.newPassword }),
+                });
+                const pwData = await pwResp.json().catch(() => ({}));
+                if (pwResp.ok && pwData?.ok) {
+                  updatedViaServerAdmin = true;
+                  serverPwVersion = Number(pwData.passwordVersion || Date.now());
+                }
+              }
+            } catch {
+              // continue to in-app reauth fallback
+            }
+          }
+
+          if (!updatedViaServerAdmin) {
+            if (!userHasPwProvider && userHasGoogleProvider) {
+              const gisRes = await promptInAppGoogleChooser().catch(() => ({
+                status: 'unavailable' as const,
+              }));
+              if (gisRes.status === 'credential') {
+                await reauthenticateWithGoogleCredential(gisRes.idToken);
+                await updatePassword(activeFirebaseUser, updates.newPassword);
+              } else {
+                const reauthErr: any = new Error('IN_APP_PW_GOOGLE_REAUTH_REQUIRED');
+                reauthErr.code = 'IN_APP_PW_GOOGLE_REAUTH_REQUIRED';
+                throw reauthErr;
+              }
+            } else {
+              throw new Error('Please enter your Current Password above to confirm your password change.');
+            }
           }
         } else {
           throw pwErr;
         }
       }
 
-      const nextPwVer = Date.now();
+      const nextPwVer = serverPwVersion || Date.now();
       storePasswordVersion(currentUser.uid, nextPwVer);
       firestoreUpdates.passwordVersion = nextPwVer;
       await backupCurrentFirebaseSession(activeFirebaseUser).catch(() => {});
@@ -2813,6 +2892,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : 'user';
   const isOwner = hasVerifiedFirebaseSession && userRole === 'owner';
   const isAdmin = hasVerifiedFirebaseSession && userRole === 'admin';
+  const hasPasswordProvider = Boolean(
+    hasVerifiedFirebaseSession &&
+      auth.currentUser?.providerData?.some((p) => p.providerId === 'password')
+  );
 
   const isUserGoldVerified = React.useCallback(
     (userId?: string | null) => {
@@ -2970,6 +3053,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         verifyEmailChangeCode,
         requiresFreshGoogleReauth,
         reauthenticateWithGoogle,
+        reauthenticateWithGoogleCredential,
+        hasPasswordProvider,
         signOut,
         deleteAccount,
         updateUserProfileData,
