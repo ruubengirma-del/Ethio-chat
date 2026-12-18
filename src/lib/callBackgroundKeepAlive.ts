@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 interface CallBackgroundKeepAliveOptions {
-  /** Whether a call or live stage is currently active/ringing. */
+  /** Whether a call or live stage is currently CONNECTED and active (NOT merely ringing). */
   active: boolean;
   /** Title displayed in OS media notification (caller or team name). */
   title: string;
@@ -11,9 +11,9 @@ interface CallBackgroundKeepAliveOptions {
   isVideo?: boolean;
   /** Artwork URL for OS media notification. */
   artworkUrl?: string;
-  /** Called when returning to foreground or OS presses play/resume. */
+  /** Called when returning to foreground from hidden state or OS presses play/resume. */
   onResumeAudio: () => void;
-  /** Optional handler invoked if OS media controls trigger hangup/stop. */
+  /** Optional handler invoked only if OS explicitly invokes the 'hangup' call control. */
   onHangUp?: () => void;
   /** Optional handler invoked if OS media controls toggle microphone mute. */
   onToggleMute?: () => void;
@@ -31,7 +31,7 @@ interface WakeLockSentinelLike {
 /**
  * Generates a tiny silent WAV data URI (1s, 8kHz mono 8-bit PCM = ~8KB)
  * so Android/Chrome keeps the MediaSession & background audio thread alive
- * when the user switches away to another app during a WebRTC call.
+ * when the user switches away to another app during an active call.
  */
 let cachedSilentWavUrl: string | null = null;
 function getSilentWavDataUrl(): string {
@@ -62,7 +62,6 @@ function getSilentWavDataUrl(): string {
   writeString(36, 'data');
   view.setUint32(40, numSamples, true);
 
-  // Fill with silence (128 is zero-point for unsigned 8-bit PCM)
   for (let i = 0; i < numSamples; i++) {
     view.setUint8(44 + i, 128);
   }
@@ -128,31 +127,38 @@ export function useCallBackgroundKeepAlive({
   autoPiPRef.current = enableAutoVideoPiP;
   pipVideoRefHolder.current = pipVideoRef;
 
-  // Keep silent looping audio element alive during calls so mobile OS treats
-  // the tab as ongoing media playback and doesn't suspend WebRTC/WebSockets.
+  // Keep silent looping audio element alive ONLY during connected calls so mobile OS
+  // treats the tab as ongoing media playback without interfering with ringing or mic permissions.
   useEffect(() => {
     if (!active || typeof window === 'undefined') return;
 
-    const keepAliveAudio = new Audio(getSilentWavDataUrl());
-    keepAliveAudio.loop = true;
-    keepAliveAudio.volume = 0.01;
-    keepAliveAudio.setAttribute('playsinline', 'true');
-    keepAliveAudio.setAttribute('preload', 'auto');
+    let keepAliveAudio: HTMLAudioElement | null = null;
+    try {
+      keepAliveAudio = new Audio(getSilentWavDataUrl());
+      keepAliveAudio.loop = true;
+      keepAliveAudio.volume = 0.005;
+      keepAliveAudio.setAttribute('playsinline', 'true');
+      keepAliveAudio.setAttribute('preload', 'auto');
+    } catch {
+      keepAliveAudio = null;
+    }
 
     const tryStartKeepAlive = () => {
-      keepAliveAudio.play().catch(() => {
-        // Autoplay may wait until the next user tap
-      });
+      try {
+        keepAliveAudio?.play().catch(() => {
+          // Autoplay may wait until the next user tap
+        });
+      } catch {
+        // ignore
+      }
     };
 
     tryStartKeepAlive();
 
-    // Retry once on user gesture if initial autoplay was blocked
     const onGesture = () => tryStartKeepAlive();
     window.addEventListener('pointerdown', onGesture, { passive: true, once: true });
     window.addEventListener('keydown', onGesture, { passive: true, once: true });
 
-    // Screen Wake Lock while call is open in foreground
     let wakeLock: WakeLockSentinelLike | null = null;
     const requestWakeLock = async () => {
       try {
@@ -168,8 +174,11 @@ export function useCallBackgroundKeepAlive({
     };
     void requestWakeLock();
 
-    const handleVisibilityOrFocus = () => {
+    let wasHidden = document.hidden;
+
+    const handleVisibilityChange = () => {
       if (document.hidden) {
+        wasHidden = true;
         // Attempt OS-level video Picture-in-Picture when user leaves the app
         const videoEl = pipVideoRefHolder.current?.current || null;
         if (
@@ -184,41 +193,46 @@ export function useCallBackgroundKeepAlive({
             // Browser policy may reject automatic PiP without prior gesture
           });
         }
-        // Keep silent audio & call audio active in background
         tryStartKeepAlive();
         return;
       }
 
-      // Returned to foreground: exit PiP cleanly, re-acquire wake lock, resume call audio
-      if (document.pictureInPictureElement) {
-        document.exitPictureInPicture().catch(() => {});
+      // Returned from background: exit PiP cleanly, re-acquire wake lock, resume call audio
+      if (wasHidden) {
+        wasHidden = false;
+        if (document.pictureInPictureElement) {
+          document.exitPictureInPicture().catch(() => {});
+        }
+        if (!wakeLock || wakeLock.released) {
+          void requestWakeLock();
+        }
+        tryStartKeepAlive();
+        resumeRef.current();
       }
-      if (!wakeLock || wakeLock.released) {
-        void requestWakeLock();
-      }
-      tryStartKeepAlive();
-      resumeRef.current();
     };
 
-    const handlePageShow = () => {
-      tryStartKeepAlive();
-      resumeRef.current();
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || wasHidden) {
+        wasHidden = false;
+        tryStartKeepAlive();
+        resumeRef.current();
+      }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pageshow', handlePageShow);
 
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('keydown', onGesture);
 
       try {
-        keepAliveAudio.pause();
-        keepAliveAudio.src = '';
+        if (keepAliveAudio) {
+          keepAliveAudio.pause();
+          keepAliveAudio.src = '';
+        }
       } catch {
         // Ignore cleanup errors
       }
@@ -236,12 +250,16 @@ export function useCallBackgroundKeepAlive({
 
   // Register MediaSession metadata & ongoing call controls so Android shows a
   // persistent call notification when the user switches to another app.
+  // Never bind generic 'stop' to hang up — Android Chrome can fire 'stop' on focus changes!
   useEffect(() => {
     if (!active || typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
     }
 
     const ms = navigator.mediaSession;
+    const safeArtworkSrc =
+      artworkUrl && /^https?:\/\//i.test(artworkUrl) ? artworkUrl : '/pwa-192x192.png';
+
     try {
       ms.metadata = new MediaMetadata({
         title: title || 'Ethio Chat Call',
@@ -249,7 +267,7 @@ export function useCallBackgroundKeepAlive({
         album: isVideo ? 'Video Call' : 'Audio Call',
         artwork: [
           {
-            src: artworkUrl || '/pwa-192x192.png',
+            src: safeArtworkSrc,
             sizes: '192x192',
             type: 'image/png',
           },
@@ -279,21 +297,18 @@ export function useCallBackgroundKeepAlive({
       } catch {}
       resumeRef.current();
     });
-    // Keep call alive even if OS briefly tries to signal pause
     setHandler('pause', () => {
       try {
         ms.playbackState = 'playing';
       } catch {}
       resumeRef.current();
     });
-    setHandler('stop', () => hangUpRef.current?.());
     setHandler('hangup', () => hangUpRef.current?.());
     setHandler('togglemicrophone', () => toggleMuteRef.current?.());
 
     return () => {
       setHandler('play', null);
       setHandler('pause', null);
-      setHandler('stop', null);
       setHandler('hangup', null);
       setHandler('togglemicrophone', null);
       try {

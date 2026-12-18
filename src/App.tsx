@@ -410,7 +410,7 @@ const MainAppContent: React.FC = () => {
         snapshot.docs.forEach((d) => {
           const item = d.data() as CallSession;
           const createdMs = item.createdAt ? new Date(item.createdAt).getTime() : 0;
-          if (createdMs > 0 && now - createdMs > 120000) {
+          if (createdMs > 0 && now - createdMs > 300000) {
             updateDoc(doc(db, 'calls', item.callId), { status: 'ended' }).catch(() => {});
           } else {
             freshCalls.push(item);
@@ -711,41 +711,54 @@ const MainAppContent: React.FC = () => {
     callType: 'audio' | 'video',
     chatId: string
   ) => {
-    if (!currentUser || !userProfile) return;
+    if (!currentUser || !userProfile || !target?.userId) return;
     unlockCallAudio();
     // Trigger browser media permission prompt synchronously inside the user click gesture
-    primeMediaStream('call', {
-      wantAudio: true,
-      wantVideo: callType === 'video',
-      facingMode: 'user',
-    });
+    try {
+      primeMediaStream('call', {
+        wantAudio: true,
+        wantVideo: callType === 'video',
+        facingMode: 'user',
+      });
+    } catch (err) {
+      console.warn('Could not prime media stream:', err);
+    }
     const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const now = new Date().toISOString();
     const session: CallSession = {
       callId,
-      chatId,
+      chatId: chatId || `chat_${[currentUser.uid, target.userId].sort().join('_')}`,
       callerId: currentUser.uid,
-      callerUsername: userProfile.username,
-      callerDisplayName: userProfile.displayName,
+      callerUsername: userProfile.username || 'user',
+      callerDisplayName: userProfile.displayName || userProfile.username || 'User',
       ...(userProfile.photoURL ? { callerPhotoURL: userProfile.photoURL } : {}),
       calleeId: target.userId,
-      calleeUsername: target.username,
-      calleeDisplayName: target.displayName,
+      calleeUsername: target.username || 'user',
+      calleeDisplayName: target.displayName || target.username || 'User',
       ...(target.photoURL ? { calleePhotoURL: target.photoURL } : {}),
       callType,
       status: 'ringing',
       createdAt: now,
       updatedAt: now,
     };
-    await setDoc(doc(db, 'calls', callId), session);
+
+    // Open the call screen immediately so calling feels instant and responsive
     setActiveCall(session);
+
+    try {
+      await setDoc(doc(db, 'calls', callId), session);
+    } catch (err) {
+      console.error('Failed to create call session:', err);
+      setActiveCall((prev) => (prev?.callId === callId ? null : prev));
+      return;
+    }
 
     void dispatchPushNotification({
       type: 'call',
       toUserId: target.userId,
-      fromUsername: userProfile.username,
+      fromUsername: session.callerUsername,
       title: callType === 'video' ? 'Incoming Video Call' : 'Incoming Audio Call',
-      text: `${userProfile.displayName} (@${userProfile.username}) is calling you`,
+      text: `${session.callerDisplayName} (@${session.callerUsername}) is calling you`,
       callId,
     });
   };
