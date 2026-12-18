@@ -42,6 +42,7 @@ import { ModerationInboxModal } from './components/settings/ModerationInboxModal
 import { SubscriptionModal } from './components/settings/SubscriptionModal';
 import { VerifiedBenefitsModal } from './components/settings/VerifiedBenefitsModal';
 import { AdminPaymentDashboard } from './components/settings/AdminPaymentDashboard';
+import { DeleteAccountPage } from './components/settings/DeleteAccountPage';
 import { ADMIN_MODERATION_EMAIL, getFontStack, isAudienceVisibleToUser, toNotificationMillis } from './lib/socialHelpers';
 import { readPendingEmailChangeFlow } from './lib/otpFlowPersistence';
 import {
@@ -1430,11 +1431,15 @@ const MainAppContent: React.FC = () => {
 };
 
 export default function App() {
+  const isDeleteAccountPage =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') === '/delete-account';
+
   return (
     <ThemeProvider>
       <LanguageProvider>
         <AuthProvider>
-          <MainAppContent />
+          {isDeleteAccountPage ? <DeleteAccountPage /> : <MainAppContent />}
         </AuthProvider>
       </LanguageProvider>
     </ThemeProvider>
