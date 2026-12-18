@@ -5,6 +5,8 @@
       "namespace": "android_app",
       "package_name": "com.onrender.ethio_chat.twa",
       "sha256_cert_fingerprints": [
+        "48:85:D0:34:AC:C1:62:02:C0:86:74:6B:41:AF:D5:36:67:13:AD:06:75:C2:07:B6:92:A7:BE:F4:F3:48:CB:7F",
+        "3D:F7:E8:C6:76:67:23:70:DD:31:0D:E0:AF:C5:48:70:88:5E:CC:63:FF:59:FA:0A:E2:7E:35:35:1C:ED:5D:23",
         "83:E2:68:C3:E7:9A:ED:32:F8:40:C4:95:AA:E1:FC:02:3D:43:82:EC:EF:2B:18:32:42:3A:16:51:34:91:EA:7A",
         "A1:2A:F5:E3:0A:FB:27:D9:A2:6C:93:34:27:6D:85:0C:E1:4F:F3:5B:C2:67:4F:F1:B8:BD:25:D1:8A:02:8E:2D"
       ]
