@@ -379,6 +379,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       if (err?.code === 'EMAIL_SERVICE_NOT_CONFIGURED' || msg.includes('EMAIL_SERVICE_NOT_CONFIGURED')) {
         if (mode === 'forgot') setShowFirebaseResetBackup(true);
         msg = t('emailServiceNotConfigured');
+      } else if (
+        err?.code === 'SMTP_BLOCKED_ON_HOST' ||
+        msg.includes('SMTP_BLOCKED_ON_HOST') ||
+        msg.toLowerCase().includes('timeout')
+      ) {
+        if (mode === 'forgot') setShowFirebaseResetBackup(true);
       } else if (err?.code === 'FIREBASE_ADMIN_IAM_REQUIRED') {
         setShowFirebaseResetBackup(true);
       } else if (msg.includes('DEVICE_ACCOUNT_LIMIT_REACHED')) {
@@ -391,6 +397,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         msg = t('emailLoginNeedsConfirmationLink').replace(/\{email\}/g, email.trim().toLowerCase());
       } else if (msg.includes('auth/invalid-credential') || msg.includes('auth/user-not-found') || msg.includes('auth/wrong-password')) {
         msg = 'Invalid email or password. Please check your credentials or continue with Google.';
+      } else if (msg.includes('auth/too-many-requests')) {
+        msg = 'Too many attempts. Please wait a few minutes and try again, or continue with Google.';
+      } else if (msg.includes('auth/network-request-failed')) {
+        msg = 'Network error. Please check your internet connection and try again.';
       } else if (msg.includes('auth/email-already-in-use') || msg.includes('EMAIL_ALREADY_IN_USE')) {
         msg = t('emailAlreadyInUse');
       }

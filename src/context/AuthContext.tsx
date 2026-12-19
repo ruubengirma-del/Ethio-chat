@@ -1386,9 +1386,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (err?.message === 'EMAIL_ALREADY_IN_USE') throw err;
     }
 
-    // 2. Check all user profiles case-insensitively (catches legacy accounts too)
+    // 2. Targeted indexed check against existing user profiles (1 read instead of full collection scan)
     try {
-      const usersSnap = await getDocs(collection(db, 'users'));
+      const usersSnap = await getDocs(
+        query(collection(db, 'users'), where('email', '==', normalizedEmail), limit(1))
+      );
       for (const d of usersSnap.docs) {
         const data = d.data() as UserProfile;
         if (
@@ -1433,24 +1435,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await backupCurrentFirebaseSession(auth.currentUser);
       }
       let cred;
-      try {
-        cred = await signInWithEmailAndPassword(auth, normalizedEmail, pass);
-      } catch (signInErr: any) {
-        const code = String(signInErr?.code || '');
-        if (
-          code === 'auth/invalid-credential' ||
-          code === 'auth/user-not-found' ||
-          code === 'auth/wrong-password'
-        ) {
-          const lockSnap = await getDocFromServer(
-            doc(db, 'emailLocks', emailToRegistryId(normalizedEmail))
-          ).catch(() => null);
-          if (lockSnap && lockSnap.exists()) {
-            signInErr.pendingEmailLinkConfirmation = true;
-          }
-        }
-        throw signInErr;
-      }
+      cred = await signInWithEmailAndPassword(auth, normalizedEmail, pass);
       // Clear stale local passwordVersion BEFORE setting currentUser so fresh interactive login
       // after a password reset on another device or Forgot Password never triggers an auto-logout race.
       clearStoredPasswordVersion(cred.user.uid);
@@ -1476,6 +1461,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (prof.username && /^[a-z0-9_]{3,30}$/.test(prof.username.trim().toLowerCase())) {
           await claimUsernameLock(prof.username, cred.user.uid).catch(() => {});
         }
+      } else if (userSnap && !userSnap.exists()) {
+        // Recover profile doc if Firebase Auth user exists without a Firestore doc (e.g. interrupted signup)
+        const rawBase = (authEmail.split('@')[0] || `user_${cred.user.uid.slice(0, 6)}`)
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '');
+        const recoveredUsername = await findUniqueUsernameForAutoCreate(rawBase, cred.user.uid);
+        const nowIso = new Date().toISOString();
+        const recoveredProfile: UserProfile = {
+          userId: cred.user.uid,
+          username: recoveredUsername,
+          displayName: cred.user.displayName || recoveredUsername,
+          email: authEmail,
+          photoURL: cred.user.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${recoveredUsername}`,
+          bio: 'Connecting on Ethio Chat 🚀',
+          followersCount: 0,
+          followingCount: 0,
+          hideOnlineStatus: false,
+          lastSeenAt: nowIso,
+          profileViewsCount: 0,
+          createdAt: nowIso,
+        };
+        await claimUsernameLock(recoveredUsername, cred.user.uid).catch(() => {});
+        await setDoc(doc(db, 'users', cred.user.uid), recoveredProfile).catch(() => {});
+        setUserProfile(recoveredProfile);
       }
       await claimEmailLock(authEmail, cred.user.uid).catch(() => {});
       await backupCurrentFirebaseSession(cred.user);

@@ -66,7 +66,6 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
   const [showOnlineModal, setShowOnlineModal] = useState(false);
   const [allGroups, setAllGroups] = useState<SocialGroup[]>([]);
   const [joiningGroupId, setJoiningGroupId] = useState<string | null>(null);
-  const [listenerVersion, setListenerVersion] = useState(0);
 
   useBackHandler(showOnlineModal, () => setShowOnlineModal(false));
 
@@ -112,7 +111,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
       () => {}
     );
     return () => unsub();
-  }, [listenerVersion]);
+  }, []);
 
   const totalRegisteredAccounts = useMemo(() => {
     return allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId)).length;

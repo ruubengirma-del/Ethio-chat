@@ -60,7 +60,6 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
   const [joiningTeamId, setJoiningTeamId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
-  const [listenerVersion, setListenerVersion] = useState(0);
 
   const joinedTeamIds = useMemo(() => {
     return Array.from(new Set([...membershipDocIds, ...ownedTeamIds, ...groupMemberTeamIds]));
@@ -164,7 +163,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     });
 
     return () => unsubscribe();
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   // Listen to Teams the user belongs to via indexed teamMemberships, owned teams, AND members collectionGroup fallback
   useEffect(() => {
@@ -224,7 +223,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
       unsubOwned();
       unsubCollectionGroup();
     };
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   // Subscribe in real time to each joined team doc so live stage & lastMessage stay current
   useEffect(() => {
@@ -288,7 +287,7 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
     );
 
     return () => unsubscribe();
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   const myTeams = useMemo(() => {
     return Object.values(myTeamsMap).sort(

@@ -73,7 +73,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [pullDistance, setPullDistance] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [refreshJustDone, setRefreshJustDone] = useState<boolean>(false);
-  const [listenerVersion, setListenerVersion] = useState<number>(0);
 
   const touchStartYRef = useRef<number | null>(null);
   const isPointerDraggingRef = useRef<boolean>(false);
@@ -256,7 +255,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     });
 
     return () => unsubscribe();
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   // Real-time snapshot listener on stories (auto-delete expired stories after 24h)
   useEffect(() => {
@@ -279,7 +278,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       (err) => console.warn('Stories listener notice:', err)
     );
     return () => unsub();
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   // Filter posts by privacy audience & blocked users (and optional ?post= deep link)
   const visiblePosts = useMemo(() => {
