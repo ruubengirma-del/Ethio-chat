@@ -190,7 +190,6 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
         const audioStream = new MediaStream(audioTracks);
         remoteAudioStreamRef.current = audioStream;
         remoteAudioRef.current.srcObject = audioStream;
-        remoteAudioRef.current.muted = speakerBoostRef.current;
         remoteAudioRef.current.volume = 1;
         speakerBoostHandleRef.current.update(
           audioStream,
@@ -250,7 +249,6 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     relayRef.current?.unlockAudio();
     setAudioBlocked(false);
     if (remoteAudioRef.current && remoteAudioRef.current.srcObject) {
-      remoteAudioRef.current.muted = speakerBoostRef.current;
       remoteAudioRef.current.volume = 1;
       speakerBoostHandleRef.current.update(
         remoteAudioStreamRef.current,

@@ -69,6 +69,7 @@ export class WsMediaRelay {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private audioCtx: AudioContext | null = null;
+  private outputPresenceFilterNode: BiquadFilterNode | null = null;
   private outputGainNode: GainNode | null = null;
   private outputCompressorNode: DynamicsCompressorNode | null = null;
   private outputGainMultiplier = 1;
@@ -107,6 +108,7 @@ export class WsMediaRelay {
     if (!Ctx) return null;
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
       this.audioCtx = new Ctx();
+      this.outputPresenceFilterNode = null;
       this.outputGainNode = null;
       this.outputCompressorNode = null;
     }
@@ -119,28 +121,46 @@ export class WsMediaRelay {
   }
 
   private getOutputDestination(ctx: AudioContext): AudioNode {
-    if (!this.outputGainNode || !this.outputCompressorNode) {
+    if (!this.outputPresenceFilterNode || !this.outputGainNode || !this.outputCompressorNode) {
+      const presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 2200;
+      presence.Q.value = 1.0;
+      presence.gain.value = this.outputGainMultiplier > 1.05 ? 3.5 : 0;
+
       const gain = ctx.createGain();
       gain.gain.value = this.outputGainMultiplier;
+
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -12;
-      compressor.knee.value = 14;
-      compressor.ratio.value = 6;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.16;
+      compressor.threshold.value = -2;
+      compressor.knee.value = 6;
+      compressor.ratio.value = 12;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.12;
+
+      presence.connect(gain);
       gain.connect(compressor);
       compressor.connect(ctx.destination);
+
+      this.outputPresenceFilterNode = presence;
       this.outputGainNode = gain;
       this.outputCompressorNode = compressor;
     }
-    return this.outputGainNode;
+    return this.outputPresenceFilterNode;
   }
 
   public setOutputGain(multiplier: number): void {
-    const clamped = Math.max(0.5, Math.min(3, multiplier));
+    const clamped = Math.max(0.5, Math.min(4, multiplier));
     this.outputGainMultiplier = clamped;
     if (this.audioCtx && this.outputGainNode) {
       this.outputGainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.02);
+    }
+    if (this.audioCtx && this.outputPresenceFilterNode) {
+      this.outputPresenceFilterNode.gain.setTargetAtTime(
+        clamped > 1.05 ? 3.5 : 0,
+        this.audioCtx.currentTime,
+        0.02
+      );
     }
   }
 

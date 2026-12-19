@@ -5,7 +5,8 @@
  */
 
 const CALL_SPEAKER_BOOST_STORAGE_KEY = 'ethio_call_speaker_boost';
-export const SPEAKER_BOOST_GAIN = 2.2;
+export const SPEAKER_BOOST_GAIN = 3.2;
+const SPEAKER_BOOST_PRESENCE_DB = 3.5;
 
 let sharedBoostAudioCtx: AudioContext | null = null;
 
@@ -51,15 +52,46 @@ export interface StreamSpeakerBoostHandle {
 
 export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
   let sourceNode: MediaStreamAudioSourceNode | null = null;
+  let presenceFilterNode: BiquadFilterNode | null = null;
   let gainNode: GainNode | null = null;
   let compressorNode: DynamicsCompressorNode | null = null;
+  let boundCtx: AudioContext | null = null;
+  let boundStateChange: (() => void) | null = null;
+  let currentAudioEl: HTMLAudioElement | null = null;
   let activeStreamId = '';
   let activeTrackIdsKey = '';
   let activeBoosted = false;
 
+  const syncElementMute = () => {
+    const el = currentAudioEl;
+    if (!el) return;
+    if (activeBoosted && boundCtx && boundCtx.state === 'running') {
+      // Mute raw <audio> only while boosted Web Audio graph is actively running
+      // so the browser keeps decoding WebRTC without doubling or silencing audio.
+      el.muted = true;
+    } else {
+      el.muted = false;
+      el.volume = 1;
+    }
+  };
+
+  const detachStateListener = () => {
+    if (boundCtx && boundStateChange) {
+      try {
+        boundCtx.removeEventListener('statechange', boundStateChange);
+      } catch {}
+    }
+    boundStateChange = null;
+    boundCtx = null;
+  };
+
   const disconnectPipeline = () => {
+    detachStateListener();
     try {
       sourceNode?.disconnect();
+    } catch {}
+    try {
+      presenceFilterNode?.disconnect();
     } catch {}
     try {
       gainNode?.disconnect();
@@ -68,6 +100,7 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
       compressorNode?.disconnect();
     } catch {}
     sourceNode = null;
+    presenceFilterNode = null;
     gainNode = null;
     compressorNode = null;
     activeStreamId = '';
@@ -75,11 +108,44 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
     activeBoosted = false;
   };
 
+  const attachStateListener = (ctx: AudioContext) => {
+    if (boundCtx === ctx && boundStateChange) return;
+    detachStateListener();
+    const onStateChange = () => {
+      syncElementMute();
+      if (activeBoosted && gainNode && ctx.state === 'running') {
+        gainNode.gain.setTargetAtTime(SPEAKER_BOOST_GAIN, ctx.currentTime, 0.02);
+      }
+      if (activeBoosted && presenceFilterNode && ctx.state === 'running') {
+        presenceFilterNode.gain.setTargetAtTime(SPEAKER_BOOST_PRESENCE_DB, ctx.currentTime, 0.02);
+      }
+    };
+    boundCtx = ctx;
+    boundStateChange = onStateChange;
+    try {
+      ctx.addEventListener('statechange', onStateChange);
+    } catch {}
+  };
+
+  const ensureContextRunning = (ctx: AudioContext) => {
+    if (ctx.state === 'suspended') {
+      ctx.resume()
+        .then(() => {
+          syncElementMute();
+        })
+        .catch(() => {
+          syncElementMute();
+        });
+    }
+  };
+
   const applyToElement = (
     stream: MediaStream | null,
     audioEl: HTMLAudioElement | null,
     enabled: boolean
   ) => {
+    currentAudioEl = audioEl;
+
     if (!stream || stream.getAudioTracks().length === 0) {
       disconnectPipeline();
       if (audioEl) {
@@ -118,14 +184,15 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
       activeBoosted &&
       sourceNode &&
       gainNode &&
+      presenceFilterNode &&
       activeStreamId === stream.id &&
-      activeTrackIdsKey === trackIdsKey
+      activeTrackIdsKey === trackIdsKey &&
+      boundCtx === ctx
     ) {
       gainNode.gain.setTargetAtTime(SPEAKER_BOOST_GAIN, ctx.currentTime, 0.02);
-      if (audioEl) {
-        // Keep <audio> element playing muted so browser keeps decoding the WebRTC stream
-        audioEl.muted = true;
-      }
+      presenceFilterNode.gain.setTargetAtTime(SPEAKER_BOOST_PRESENCE_DB, ctx.currentTime, 0.02);
+      syncElementMute();
+      ensureContextRunning(ctx);
       return;
     }
 
@@ -134,30 +201,41 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
     try {
       const clonedAudioStream = new MediaStream(stream.getAudioTracks());
       const src = ctx.createMediaStreamSource(clonedAudioStream);
+
+      const presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 2200;
+      presence.Q.value = 1.0;
+      presence.gain.value = SPEAKER_BOOST_PRESENCE_DB;
+
       const gain = ctx.createGain();
       gain.gain.value = SPEAKER_BOOST_GAIN;
 
+      // Transparent peak safety limiter so normal speech actually gets louder
+      // instead of getting crushed back down by a low compressor threshold.
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -12;
-      compressor.knee.value = 14;
-      compressor.ratio.value = 6;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.16;
+      compressor.threshold.value = -2;
+      compressor.knee.value = 6;
+      compressor.ratio.value = 12;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.12;
 
-      src.connect(gain);
+      src.connect(presence);
+      presence.connect(gain);
       gain.connect(compressor);
       compressor.connect(ctx.destination);
 
       sourceNode = src;
+      presenceFilterNode = presence;
       gainNode = gain;
       compressorNode = compressor;
       activeStreamId = stream.id;
       activeTrackIdsKey = trackIdsKey;
       activeBoosted = true;
 
-      if (audioEl) {
-        audioEl.muted = true;
-      }
+      attachStateListener(ctx);
+      syncElementMute();
+      ensureContextRunning(ctx);
     } catch {
       disconnectPipeline();
       if (audioEl) {
@@ -171,10 +249,27 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
     update: applyToElement,
     unlock: () => {
       const ctx = getOrCreateBoostContext();
-      if (ctx && ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume()
+          .then(() => {
+            syncElementMute();
+          })
+          .catch(() => {
+            syncElementMute();
+          });
+      } else {
+        syncElementMute();
       }
     },
-    dispose: disconnectPipeline,
+    dispose: () => {
+      const el = currentAudioEl;
+      disconnectPipeline();
+      currentAudioEl = null;
+      if (el) {
+        el.muted = false;
+        el.volume = 1;
+      }
+    },
   };
 }
