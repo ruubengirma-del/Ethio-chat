@@ -14,6 +14,7 @@ import {
   signInWithCustomToken,
   GoogleAuthProvider,
   sendPasswordResetEmail,
+  sendEmailVerification,
   deleteUser,
   reauthenticateWithPopup,
   reauthenticateWithCredential,
@@ -133,6 +134,12 @@ interface AuthContextType {
     email: string
   ) => Promise<{ ok: boolean; emailSent?: boolean }>;
   verifySignUpCode: (email: string, code: string) => Promise<string>;
+  signUpDirectWithFirebaseEmail: (
+    username: string,
+    email: string,
+    pass: string,
+    displayName?: string
+  ) => Promise<{ verificationEmailSent: boolean }>;
   signInWithGoogle: (loginHint?: string) => Promise<void>;
   signInWithGoogleCredential: (idToken: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
@@ -1784,6 +1791,110 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  // Fallback Sign Up when the server host blocks outbound SMTP (e.g., Render free tier without Brevo/Resend key):
+  // creates the Firebase Auth account with full username/email/device-limit checks and sends a real HTTPS
+  // verification email directly through Firebase Auth.
+  const signUpDirectWithFirebaseEmail = async (
+    username: string,
+    email: string,
+    pass: string,
+    displayName?: string
+  ): Promise<{ verificationEmailSent: boolean }> => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const cleanUsername = username.trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+    if (!/^[a-z0-9_]{3,30}$/.test(cleanUsername)) {
+      throw new Error('Username must be 3–30 characters using only letters, numbers, and underscores (_).');
+    }
+
+    const pwCheck = validateStrongPassword(pass);
+    if (!pwCheck.valid) {
+      throw new Error(pwCheck.error || 'Password does not meet security requirements.');
+    }
+
+    const finalDisplayName = displayName?.trim() || cleanUsername;
+    const callerIsPrivileged = Boolean(
+      hasVerifiedFirebaseSession &&
+        serverVerifiedRole &&
+        serverVerifiedRole.uid === currentUser?.uid &&
+        (serverVerifiedRole.role === 'owner' || serverVerifiedRole.role === 'admin')
+    );
+    const targetIsPrivileged = getAccountRole(normalizedEmail, adminEmails) !== 'user';
+    const bypassForOwnerOrAdmin = callerIsPrivileged || targetIsPrivileged;
+
+    const deviceCheck = await assertDeviceCanCreateAccount({ bypassForOwnerOrAdmin });
+    await ensureUsernameAvailableForUid(cleanUsername);
+    await ensureEmailAvailableForUid(normalizedEmail);
+
+    if (auth.currentUser) {
+      await backupCurrentFirebaseSession(auth.currentUser);
+    }
+
+    creatingAccountInFlightRef.current = true;
+    try {
+      const res = await createUserWithEmailAndPassword(auth, normalizedEmail, pass);
+      try {
+        await claimUsernameLock(cleanUsername, res.user.uid);
+      } catch (lockErr) {
+        await deleteUser(res.user).catch(() => firebaseSignOut(auth).catch(() => {}));
+        throw lockErr;
+      }
+
+      const profile: UserProfile = {
+        userId: res.user.uid,
+        username: cleanUsername,
+        displayName: finalDisplayName,
+        email: normalizedEmail,
+        photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanUsername}`,
+        bio: 'Just joined Ethio Chat! 🇪🇹✨',
+        followersCount: 0,
+        followingCount: 0,
+        hideOnlineStatus: false,
+        lastSeenAt: new Date().toISOString(),
+        profileViewsCount: 0,
+        createdAt: new Date().toISOString()
+      };
+
+      try {
+        await updateProfile(res.user, {
+          displayName: finalDisplayName
+        });
+        await claimEmailLock(normalizedEmail, res.user.uid);
+        await setDoc(doc(db, 'users', res.user.uid), profile);
+        await recordDeviceCreatedAccount({
+          deviceId: deviceCheck.deviceId,
+          userId: res.user.uid,
+          bypassForOwnerOrAdmin,
+          existingUids: deviceCheck.existingUids,
+        });
+      } catch (setupErr) {
+        await releaseUsernameLock(cleanUsername).catch(() => {});
+        await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(normalizedEmail))).catch(() => {});
+        await deleteUser(res.user).catch(() => firebaseSignOut(auth).catch(() => {}));
+        throw setupErr;
+      }
+
+      let verificationEmailSent = false;
+      try {
+        await sendEmailVerification(res.user);
+        verificationEmailSent = true;
+      } catch {
+        verificationEmailSent = false;
+      }
+
+      clearStoredPasswordVersion(res.user.uid);
+      localStorage.removeItem(LOCAL_SESSION_KEY);
+      await backupCurrentFirebaseSession(res.user);
+      setFirebaseAuthUser(res.user);
+      setUserProfile(profile);
+      setCurrentUser(res.user);
+      setIsAddingAccount(false);
+      setPendingReauth(null);
+      return { verificationEmailSent };
+    } finally {
+      creatingAccountInFlightRef.current = false;
+    }
+  };
+
   const completeGoogleFirebaseSignIn = async (
     fbUser: FirebaseUser,
     callerIsPrivilegedBeforePopup: boolean
@@ -3070,6 +3181,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signUp,
         requestSignUpCode,
         verifySignUpCode,
+        signUpDirectWithFirebaseEmail,
         signInWithGoogle,
         signInWithGoogleCredential,
         resetPassword,

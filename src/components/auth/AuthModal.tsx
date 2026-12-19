@@ -58,6 +58,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     signUp,
     requestSignUpCode,
     verifySignUpCode,
+    signUpDirectWithFirebaseEmail,
     signInWithGoogle,
     signInWithGoogleCredential,
     savedAccounts,
@@ -298,16 +299,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     try {
       if (mode === 'forgot') {
         if (forgotStep === 'email') {
-          await requestPasswordResetCode(email);
-          const normEmail = email.trim().toLowerCase();
-          setForgotStep('code');
-          setShowFirebaseResetBackup(false);
-          setSuccessMsg('A 6-digit verification code has been sent to your email.');
-          savePendingForgotPwFlow({
-            forgotStep: 'code',
-            email: normEmail,
-            resetToken: '',
-          });
+          try {
+            await requestPasswordResetCode(email);
+            const normEmail = email.trim().toLowerCase();
+            setForgotStep('code');
+            setShowFirebaseResetBackup(false);
+            setSuccessMsg('A 6-digit verification code has been sent to your email.');
+            savePendingForgotPwFlow({
+              forgotStep: 'code',
+              email: normEmail,
+              resetToken: '',
+            });
+          } catch (codeErr: any) {
+            const code = String(codeErr?.code || '');
+            const msg = String(codeErr?.message || '');
+            const isEmailHostBlocked =
+              code === 'SMTP_BLOCKED_ON_HOST' ||
+              code === 'EMAIL_SERVICE_NOT_CONFIGURED' ||
+              msg.includes('SMTP_BLOCKED_ON_HOST') ||
+              msg.includes('EMAIL_SERVICE_NOT_CONFIGURED') ||
+              msg.toLowerCase().includes('timeout');
+            if (!isEmailHostBlocked) {
+              throw codeErr;
+            }
+            // Automatically deliver password reset over Firebase HTTPS when SMTP is blocked
+            setShowFirebaseResetBackup(true);
+            await resetPassword(email);
+            setSuccessMsg(t('resetEmailSent'));
+          }
         } else if (forgotStep === 'code') {
           if (!verificationCode.trim()) {
             throw new Error('Please enter the verification code sent to your email.');
@@ -348,17 +367,45 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
           if (!pwCheck.valid) {
             throw new Error(pwCheck.error || 'Password does not meet security requirements.');
           }
-          await requestSignUpCode(cleanUsername, normEmail);
-          setSignupStep('code');
-          setRestoredSignupFromStorage(false);
-          setVerificationCode('');
-          setSuccessMsg(t('signupCodeSentNotice'));
-          savePendingSignupFlow({
-            signupStep: 'code',
-            username: cleanUsername,
-            displayName: displayName.trim(),
-            email: normEmail,
-          });
+          try {
+            await requestSignUpCode(cleanUsername, normEmail);
+            setSignupStep('code');
+            setRestoredSignupFromStorage(false);
+            setVerificationCode('');
+            setSuccessMsg(t('signupCodeSentNotice'));
+            savePendingSignupFlow({
+              signupStep: 'code',
+              username: cleanUsername,
+              displayName: displayName.trim(),
+              email: normEmail,
+            });
+          } catch (codeErr: any) {
+            const code = String(codeErr?.code || '');
+            const msg = String(codeErr?.message || '');
+            const isEmailHostBlocked =
+              code === 'SMTP_BLOCKED_ON_HOST' ||
+              code === 'EMAIL_SERVICE_NOT_CONFIGURED' ||
+              msg.includes('SMTP_BLOCKED_ON_HOST') ||
+              msg.includes('EMAIL_SERVICE_NOT_CONFIGURED') ||
+              msg.toLowerCase().includes('timeout');
+            if (!isEmailHostBlocked) {
+              throw codeErr;
+            }
+            // Host blocks outbound SMTP and no HTTPS email API key is set yet:
+            // create the account directly with Firebase Auth + HTTPS email verification link.
+            const directRes = await signUpDirectWithFirebaseEmail(
+              cleanUsername,
+              normEmail,
+              password,
+              displayName || undefined
+            );
+            resetSignupFlow();
+            if (directRes.verificationEmailSent) {
+              setSuccessMsg(
+                'Account created! A verification link has been sent to your email.'
+              );
+            }
+          }
         } else {
           if (verificationCode.trim().length < 6) {
             throw new Error('Please enter the 6-digit verification code sent to your email.');

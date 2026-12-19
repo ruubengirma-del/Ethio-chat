@@ -221,6 +221,8 @@ function getEmailFailureMessage(reason: string | undefined, fallback: string): s
   return reason || fallback;
 }
 
+let smtpBlockedUntil = 0;
+
 function getEmailTransport(portOverride?: number) {
   const gmailUser = readConfigValue('GMAIL_USER');
   const smtpHost = readConfigValue('SMTP_HOST');
@@ -239,9 +241,9 @@ function getEmailTransport(portOverride?: number) {
       port,
       secure: port === 465,
       auth: { user, pass },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
+      connectionTimeout: 4500,
+      greetingTimeout: 4500,
+      socketTimeout: 7000,
     });
   }
   return null;
@@ -405,6 +407,9 @@ async function sendOutboundEmail(params: {
   const primaryPort = Number(readConfigValue('SMTP_PORT') || 587);
   const transporter = getEmailTransport(primaryPort);
   if (transporter) {
+    if (Date.now() < smtpBlockedUntil) {
+      return { sent: false, reason: 'SMTP_BLOCKED_ON_HOST' };
+    }
     try {
       await transporter.sendMail({
         from: fromAddress,
@@ -414,6 +419,7 @@ async function sendOutboundEmail(params: {
         html: params.html,
         attachments: params.attachments,
       });
+      smtpBlockedUntil = 0;
       return { sent: true, provider: gmailUser ? 'gmail' : 'smtp' };
     } catch (err) {
       if (isSmtpNetworkBlockedError(err)) {
@@ -429,10 +435,12 @@ async function sendOutboundEmail(params: {
               html: params.html,
               attachments: params.attachments,
             });
+            smtpBlockedUntil = 0;
             return { sent: true, provider: gmailUser ? 'gmail' : 'smtp' };
           } catch (fallbackErr) {
             console.error('SMTP fallback port send failed:', fallbackErr);
             if (isSmtpNetworkBlockedError(fallbackErr)) {
+              smtpBlockedUntil = Date.now() + 10 * 60 * 1000;
               return { sent: false, reason: 'SMTP_BLOCKED_ON_HOST' };
             }
             return {
@@ -441,6 +449,7 @@ async function sendOutboundEmail(params: {
             };
           }
         }
+        smtpBlockedUntil = Date.now() + 10 * 60 * 1000;
         return { sent: false, reason: 'SMTP_BLOCKED_ON_HOST' };
       }
       console.error('SMTP email send failed:', err);
@@ -1221,9 +1230,12 @@ app.post('/api/auth/send-reset-code', async (req, res) => {
   });
 
   if (!emailRes.sent) {
+    const code = emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED';
+    const fallbackAvailable = code === 'SMTP_BLOCKED_ON_HOST' || code === 'EMAIL_SERVICE_NOT_CONFIGURED';
     res.status(503).json({
       ok: false,
-      code: emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED',
+      code,
+      fallbackAvailable,
       error: getEmailFailureMessage(emailRes.reason, 'Failed to send verification code email.'),
     });
     return;
@@ -1827,9 +1839,12 @@ app.post('/api/auth/send-signup-code', async (req, res) => {
 
   if (!emailRes.sent) {
     signupOtpMap.delete(rawEmail);
+    const code = emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED';
+    const fallbackAvailable = code === 'SMTP_BLOCKED_ON_HOST' || code === 'EMAIL_SERVICE_NOT_CONFIGURED';
     res.status(503).json({
       ok: false,
-      code: emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED',
+      code,
+      fallbackAvailable,
       error: getEmailFailureMessage(emailRes.reason, 'Failed to send verification code email.'),
     });
     return;
