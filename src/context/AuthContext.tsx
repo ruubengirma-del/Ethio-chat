@@ -282,6 +282,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [followerIds, setFollowerIds] = useState<Set<string>>(new Set());
   const [incomingFollowRecords, setIncomingFollowRecords] = useState<FollowRecord[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const upsertUserInDirectory = React.useCallback((profile: UserProfile) => {
+    if (!profile?.userId || REMOVED_ACCOUNT_IDS.has(profile.userId)) return;
+    setAllUsers((prev) => {
+      const idx = prev.findIndex((u) => u.userId === profile.userId);
+      if (idx === -1) return [profile, ...prev];
+      const next = [...prev];
+      next[idx] = { ...next[idx], ...profile };
+      return next;
+    });
+  }, []);
   const [usersQuotaExceeded, setUsersQuotaExceeded] = useState<boolean>(false);
 
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(() => readSavedAccounts());
@@ -446,15 +456,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (creatingAccountInFlightRef.current) {
           return;
         }
-        const rawFallback = (currentUser.email?.split('@')[0] || `user_${currentUser.uid.slice(0, 6)}`)
+        const authEmail = (currentUser.email || '').trim().toLowerCase().slice(0, 200);
+        const rawFallback = (authEmail.split('@')[0] || `user_${currentUser.uid.slice(0, 6)}`)
           .toLowerCase()
           .replace(/[^a-z0-9_]/g, '');
         const username = await findUniqueUsernameForAutoCreate(rawFallback, currentUser.uid);
+        const safeDisplayName = (currentUser.displayName || username || 'Ethio User').trim().slice(0, 100) || username;
         const newProfile: UserProfile = {
           userId: currentUser.uid,
           username,
-          displayName: currentUser.displayName || username || 'Ethio User',
-          email: currentUser.email || '',
+          displayName: safeDisplayName,
+          email: authEmail,
           photoURL: currentUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
           bio: 'Hello! I am using Ethio Chat ✨',
           followersCount: 0,
@@ -466,8 +478,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         try {
           await claimUsernameLock(username, currentUser.uid).catch(() => {});
+          if (authEmail) {
+            await claimEmailLock(authEmail, currentUser.uid).catch(() => {});
+          }
           await setDoc(userDocRef, newProfile);
           setUserProfile(newProfile);
+          upsertUserInDirectory(newProfile);
         } catch (err) {
           console.warn('Failed to initialize user document:', err);
         }
@@ -987,7 +1003,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Listen to all users for search, group invites & mentions
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      setAllUsers([]);
+      setUsersQuotaExceeded(false);
+      return;
+    }
 
     const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
       const list: UserProfile[] = [];
@@ -1354,8 +1374,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ]);
 
     const userList: UserProfile[] = [];
-    usersSnap.forEach((d) => userList.push(d.data() as UserProfile));
+    usersSnap.forEach((d) => {
+      const prof = d.data() as UserProfile;
+      if (REMOVED_ACCOUNT_IDS.has(d.id) || REMOVED_ACCOUNT_IDS.has(prof.userId)) {
+        return;
+      }
+      userList.push(prof);
+    });
     setAllUsers(userList);
+    setUsersQuotaExceeded(false);
 
     const fSet = new Set<string>();
     followingSnap.forEach((d) => {
@@ -1470,16 +1497,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } else if (userSnap && !userSnap.exists()) {
         // Recover profile doc if Firebase Auth user exists without a Firestore doc (e.g. interrupted signup)
-        const rawBase = (authEmail.split('@')[0] || `user_${cred.user.uid.slice(0, 6)}`)
+        const safeEmail = authEmail.slice(0, 200);
+        const rawBase = (safeEmail.split('@')[0] || `user_${cred.user.uid.slice(0, 6)}`)
           .toLowerCase()
           .replace(/[^a-z0-9_]/g, '');
         const recoveredUsername = await findUniqueUsernameForAutoCreate(rawBase, cred.user.uid);
+        const safeDisplayName = (cred.user.displayName || recoveredUsername).trim().slice(0, 100) || recoveredUsername;
         const nowIso = new Date().toISOString();
         const recoveredProfile: UserProfile = {
           userId: cred.user.uid,
           username: recoveredUsername,
-          displayName: cred.user.displayName || recoveredUsername,
-          email: authEmail,
+          displayName: safeDisplayName,
+          email: safeEmail,
           photoURL: cred.user.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${recoveredUsername}`,
           bio: 'Connecting on Ethio Chat 🚀',
           followersCount: 0,
@@ -1492,6 +1521,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await claimUsernameLock(recoveredUsername, cred.user.uid).catch(() => {});
         await setDoc(doc(db, 'users', cred.user.uid), recoveredProfile).catch(() => {});
         setUserProfile(recoveredProfile);
+        upsertUserInDirectory(recoveredProfile);
       }
       await claimEmailLock(authEmail, cred.user.uid).catch(() => {});
       await backupCurrentFirebaseSession(cred.user);
@@ -1783,6 +1813,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await backupCurrentFirebaseSession(res.user);
       setFirebaseAuthUser(res.user);
       setUserProfile(profile);
+      upsertUserInDirectory(profile);
       setCurrentUser(res.user);
       setIsAddingAccount(false);
       setPendingReauth(null);
@@ -1886,6 +1917,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await backupCurrentFirebaseSession(res.user);
       setFirebaseAuthUser(res.user);
       setUserProfile(profile);
+      upsertUserInDirectory(profile);
       setCurrentUser(res.user);
       setIsAddingAccount(false);
       setPendingReauth(null);
@@ -1900,11 +1932,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     callerIsPrivilegedBeforePopup: boolean
   ) => {
     clearStoredPasswordVersion(fbUser.uid);
-    const normalizedEmail = (fbUser.email || '').trim().toLowerCase();
+    const normalizedEmail = (fbUser.email || '').trim().toLowerCase().slice(0, 200);
     const userDocRef = doc(db, 'users', fbUser.uid);
-    const snap = await getDocFromServer(userDocRef).catch(() => getDoc(userDocRef));
+    const snap = await getDocFromServer(userDocRef)
+      .catch(() => getDoc(userDocRef))
+      .catch(() => null);
 
-    if (!snap.exists()) {
+    if (snap && !snap.exists()) {
       const targetIsPrivileged = getAccountRole(normalizedEmail, adminEmails) !== 'user';
       const bypassForOwnerOrAdmin = callerIsPrivilegedBeforePopup || targetIsPrivileged;
 
@@ -1928,10 +1962,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .toLowerCase()
         .replace(/[^a-z0-9_]/g, '');
       const username = await findUniqueUsernameForAutoCreate(rawBase, fbUser.uid);
+      const safeDisplayName = (fbUser.displayName || username).trim().slice(0, 100) || username;
       const profile: UserProfile = {
         userId: fbUser.uid,
         username,
-        displayName: fbUser.displayName || username,
+        displayName: safeDisplayName,
         email: normalizedEmail,
         photoURL: fbUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
         bio: 'Connecting on Ethio Chat 🚀',
@@ -1943,7 +1978,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createdAt: new Date().toISOString()
       };
       if (normalizedEmail) {
-        await claimEmailLock(normalizedEmail, fbUser.uid);
+        await claimEmailLock(normalizedEmail, fbUser.uid).catch(() => {});
       }
       await claimUsernameLock(username, fbUser.uid).catch(() => {});
       await setDoc(userDocRef, profile);
@@ -1952,13 +1987,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userId: fbUser.uid,
         bypassForOwnerOrAdmin,
         existingUids: deviceCheck.existingUids,
-      });
+      }).catch(() => {});
       setUserProfile(profile);
-    } else {
+      upsertUserInDirectory(profile);
+    } else if (snap) {
       if (normalizedEmail) {
         await claimEmailLock(normalizedEmail, fbUser.uid).catch(() => {});
       }
       const existingProf = snap.data() as UserProfile;
+      upsertUserInDirectory(existingProf);
       if (existingProf.passwordVersion) {
         storePasswordVersion(fbUser.uid, existingProf.passwordVersion);
       }

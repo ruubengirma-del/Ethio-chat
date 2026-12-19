@@ -7,7 +7,7 @@ import { REMOVED_ACCOUNT_IDS } from '../../lib/socialHelpers';
 import { useBackHandler } from '../../lib/backNavigation';
 import { GoldVerifiedBadge } from '../common/GoldVerifiedBadge';
 import { StyledUserName } from '../common/StyledUserName';
-import { X, Users, Trash2, Search, UserCheck } from 'lucide-react';
+import { X, Users, Trash2, Search, UserCheck, RefreshCw } from 'lucide-react';
 
 interface TotalRegistrationModalProps {
   isOpen: boolean;
@@ -20,16 +20,30 @@ export const TotalRegistrationModal: React.FC<TotalRegistrationModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  const { allUsers, isOwner, isAdmin } = useAuth();
+  const { allUsers, isOwner, isAdmin, refreshDirectory } = useAuth();
   const canAccess = isOwner || isAdmin;
   useBackHandler(isOpen && canAccess, onClose);
 
   const [activeTab, setActiveTab] = useState<RegistrationTab>('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [deletedAccounts, setDeletedAccounts] = useState<DeletedAccountRecord[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshDirectory();
+    } catch {
+      // ignore transient error
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !canAccess) return;
+
+    refreshDirectory().catch(() => {});
 
     const unsub = onSnapshot(
       collection(db, 'deletedAccounts'),
@@ -45,7 +59,7 @@ export const TotalRegistrationModal: React.FC<TotalRegistrationModalProps> = ({
     );
 
     return () => unsub();
-  }, [isOpen, canAccess]);
+  }, [isOpen, canAccess, refreshDirectory]);
 
   const activeAlphabetical = useMemo(() => {
     const clean = allUsers.filter((u) => !REMOVED_ACCOUNT_IDS.has(u.userId));
@@ -123,13 +137,24 @@ export const TotalRegistrationModal: React.FC<TotalRegistrationModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-purple-900/30 transition-colors shrink-0"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Refresh accounts"
+              className="p-1.5 rounded-full text-slate-400 hover:text-[#7560DF] hover:bg-slate-100 dark:hover:bg-purple-900/30 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-purple-900/30 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Summary Counters */}
