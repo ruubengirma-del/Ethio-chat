@@ -33,7 +33,8 @@ import {
   onSnapshot,
   collection,
   query,
-  where
+  where,
+  limit
 } from 'firebase/firestore';
 import {
   auth,
@@ -185,6 +186,7 @@ interface AuthContextType {
   followerIds: Set<string>;
   incomingFollowRecords: FollowRecord[];
   allUsers: UserProfile[];
+  usersQuotaExceeded: boolean;
   nowTickMs: number;
   // Switch / Add Account
   savedAccounts: SavedAccount[];
@@ -273,6 +275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [followerIds, setFollowerIds] = useState<Set<string>>(new Set());
   const [incomingFollowRecords, setIncomingFollowRecords] = useState<FollowRecord[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [usersQuotaExceeded, setUsersQuotaExceeded] = useState<boolean>(false);
 
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(() => readSavedAccounts());
   const [isAddingAccount, setIsAddingAccount] = useState(false);
@@ -979,7 +982,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         list.push(prof);
       });
       setAllUsers(list);
+      setUsersQuotaExceeded(false);
     }, (err) => {
+      const code = String((err as { code?: string })?.code || '').toLowerCase();
+      const msg = String((err as { message?: string })?.message || '').toLowerCase();
+      if (code === 'resource-exhausted' || msg.includes('quota')) {
+        setUsersQuotaExceeded(true);
+      }
       console.warn('All users listener error:', err);
     });
     return () => unsub();
@@ -1489,10 +1498,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (err?.message === 'USERNAME_ALREADY_IN_USE') throw err;
     }
 
-    // 2. Also verify against all existing user profiles (catches legacy accounts without a lock doc)
+    // 2. Targeted indexed check against existing user profiles (catches legacy accounts without a lock doc using 1 read instead of full collection scan)
     try {
-      const usersSnap = await getDocsFromServer(collection(db, 'users')).catch(() =>
-        getDocs(collection(db, 'users'))
+      const usersSnap = await getDocs(
+        query(collection(db, 'users'), where('username', '==', clean), limit(1))
       );
       for (const d of usersSnap.docs) {
         const data = d.data() as UserProfile;
@@ -3065,6 +3074,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         followerIds,
         incomingFollowRecords,
         allUsers,
+        usersQuotaExceeded,
         nowTickMs,
         savedAccounts,
         isAddingAccount,

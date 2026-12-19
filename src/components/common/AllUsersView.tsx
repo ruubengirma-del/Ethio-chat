@@ -45,6 +45,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
 }) => {
   const {
     allUsers,
+    usersQuotaExceeded,
     currentUser,
     followingIds,
     followerIds,
@@ -83,7 +84,6 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
         new Date(a.updatedAt || a.createdAt || 0).getTime()
     );
     setAllGroups(list);
-    setListenerVersion((v) => v + 1);
   }, [refreshDirectory]);
 
   const {
@@ -617,11 +617,23 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
           )}
 
           {displayedUsers.length === 0 && !(filterMode === 'all' && matchingGroups.length > 0 && searchTerm.trim()) ? (
+            usersQuotaExceeded ? (
+              <div className="bg-amber-50 dark:bg-amber-950/30 rounded-3xl p-8 text-center border border-amber-200/80 dark:border-amber-800/50 space-y-2">
+                <Users className="w-8 h-8 mx-auto text-amber-500" />
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  Database daily read limit reached
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
+                  All registered accounts are safe, but Firestore&apos;s free daily read quota is temporarily exhausted and resets automatically at midnight Pacific.
+                </p>
+              </div>
+            ) : (
             <div className="bg-white dark:bg-[#16132b] rounded-3xl p-10 text-center text-slate-400 border border-slate-200/80 dark:border-purple-950/40 space-y-2">
               <Users className="w-8 h-8 mx-auto opacity-40 text-[#7560DF]" />
               <p className="text-sm font-semibold">No users found</p>
               <p className="text-xs">Try clearing your search or switching tabs above.</p>
             </div>
+            )
           ) : (
             displayedUsers.map((user: UserProfile) => {
               const isFollowing = followingIds.has(user.userId);

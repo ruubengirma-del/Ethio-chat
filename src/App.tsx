@@ -637,7 +637,7 @@ const MainAppContent: React.FC = () => {
       setAllPostsFeed([]);
       return;
     }
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(120));
+    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(30));
     const unsub = onSnapshot(
       q,
       (snap) => {

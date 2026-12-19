@@ -62,6 +62,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [posts, setPosts] = useState<Post[]>([]);
   const [stories, setStories] = useState<Story[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [postsQuotaExceeded, setPostsQuotaExceeded] = useState<boolean>(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
   const [isCreateStoryOpen, setIsCreateStoryOpen] = useState<boolean>(false);
   const [editingStory, setEditingStory] = useState<Story | null>(null);
@@ -133,9 +134,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
         }
       });
       setStories(freshStories);
-      setListenerVersion((v) => v + 1);
+      setPostsQuotaExceeded(false);
       onMarkHomeSeen?.();
     } catch (err) {
+      const code = String((err as { code?: string })?.code || '').toLowerCase();
+      const msg = String((err as { message?: string })?.message || '').toLowerCase();
+      if (code === 'resource-exhausted' || msg.includes('quota')) {
+        setPostsQuotaExceeded(true);
+      }
       console.warn('Pull-to-refresh notice:', err);
     } finally {
       const elapsed = Date.now() - startedAt;
@@ -232,10 +238,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
         list.push(docSnap.data() as Post);
       });
       setPosts(list);
+      setPostsQuotaExceeded(false);
       setLoading(false);
     }, (error) => {
       const code = String((error as { code?: string })?.code || '').toLowerCase();
       if (code === 'resource-exhausted' || String((error as { message?: string })?.message || '').toLowerCase().includes('quota')) {
+        setPostsQuotaExceeded(true);
         console.warn('Posts listener notice (quota):', error);
       } else {
         try {
@@ -554,6 +562,19 @@ export const FeedView: React.FC<FeedViewProps> = ({
           ))}
         </div>
       ) : visiblePosts.length === 0 ? (
+        postsQuotaExceeded ? (
+          <div className="bg-amber-50 dark:bg-amber-950/30 rounded-3xl p-8 border border-amber-200/80 dark:border-amber-800/50 text-center space-y-2.5">
+            <div className="w-12 h-12 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <Sparkles className="w-6 h-6" />
+            </div>
+            <h4 className="font-bold text-base text-slate-900 dark:text-white">
+              Database daily read limit reached
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
+              Posts and profiles are safe, but Firestore&apos;s free daily read quota is temporarily exhausted and resets automatically at midnight Pacific.
+            </p>
+          </div>
+        ) : (
         <div className="bg-white dark:bg-[#16132b] rounded-3xl p-8 border border-slate-200/80 dark:border-purple-950/40 text-center space-y-3">
           <div className="w-14 h-14 rounded-full bg-[#7560DF]/10 text-[#7560DF] flex items-center justify-center mx-auto">
             <Sparkles className="w-7 h-7" />
@@ -572,6 +593,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
             <span>{t('createPost')}</span>
           </button>
         </div>
+        )
       ) : (
         <div className="space-y-4">
           {visiblePosts.map((post) => (
