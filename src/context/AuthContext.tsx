@@ -1009,9 +1009,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const unsub = onSnapshot(collection(db, 'users'), (snapshot) => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsub: (() => void) | null = null;
+
+    const applySnapshot = (snapshot: { forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void }) => {
       const list: UserProfile[] = [];
-      snapshot.forEach(d => {
+      snapshot.forEach((d) => {
         const prof = d.data() as UserProfile;
         if (REMOVED_ACCOUNT_IDS.has(d.id) || REMOVED_ACCOUNT_IDS.has(prof.userId)) {
           return;
@@ -1020,15 +1024,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       setAllUsers(list);
       setUsersQuotaExceeded(false);
-    }, (err) => {
-      const code = String((err as { code?: string })?.code || '').toLowerCase();
-      const msg = String((err as { message?: string })?.message || '').toLowerCase();
-      if (code === 'resource-exhausted' || msg.includes('quota')) {
-        setUsersQuotaExceeded(true);
-      }
-      console.warn('All users listener error:', err);
-    });
-    return () => unsub();
+    };
+
+    const attach = (attempt: number) => {
+      if (cancelled) return;
+      unsub = onSnapshot(
+        collection(db, 'users'),
+        (snapshot) => {
+          applySnapshot(snapshot);
+        },
+        (err) => {
+          const code = String((err as { code?: string })?.code || '').toLowerCase();
+          const msg = String((err as { message?: string })?.message || '').toLowerCase();
+          if (code === 'resource-exhausted' || msg.includes('quota')) {
+            setUsersQuotaExceeded(true);
+            console.warn('All users listener quota notice:', err);
+            return;
+          }
+          console.warn('All users listener error:', err);
+          if (!cancelled && attempt < 2) {
+            retryTimer = setTimeout(() => {
+              getDocs(collection(db, 'users'))
+                .then((snap) => {
+                  if (!cancelled) applySnapshot(snap);
+                })
+                .catch(() => {});
+              unsub?.();
+              attach(attempt + 1);
+            }, 2500 * (attempt + 1));
+          }
+        }
+      );
+    };
+
+    attach(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      unsub?.();
+    };
   }, [currentUser]);
 
   // Live clock tick (every 15s) so stale online badges & expired Gold Verified Badges update promptly

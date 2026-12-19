@@ -29,7 +29,8 @@ import {
   Loader2,
   ArrowRight,
   Pin,
-  Crown
+  Crown,
+  RefreshCw
 } from 'lucide-react';
 
 interface AllUsersViewProps {
@@ -66,6 +67,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
   const [showOnlineModal, setShowOnlineModal] = useState(false);
   const [allGroups, setAllGroups] = useState<SocialGroup[]>([]);
   const [joiningGroupId, setJoiningGroupId] = useState<string | null>(null);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
 
   useBackHandler(showOnlineModal, () => setShowOnlineModal(false));
 
@@ -84,6 +86,21 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     );
     setAllGroups(list);
   }, [refreshDirectory]);
+
+  const handleManualRefresh = useCallback(async () => {
+    setManualRefreshing(true);
+    try {
+      await handleRefreshUsers();
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [handleRefreshUsers]);
+
+  useEffect(() => {
+    if (currentUser && allUsers.length === 0 && !usersQuotaExceeded) {
+      refreshDirectory().catch(() => {});
+    }
+  }, [currentUser?.uid, allUsers.length, usersQuotaExceeded, refreshDirectory]);
 
   const {
     containerRef,
@@ -129,12 +146,15 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     );
   }, [allUsers, currentUser?.uid, blockedIds]);
 
-  // Users shown under "All": keep pinned users visible at top and exclude non-pinned mutual Add & Follow Back users
+  // Users shown under "All": keep pinned users visible at top and show every account to Owner/Admin
   const allTabUsers = useMemo(() => {
     return sortedAllUsers.filter(
-      (u) => isPinnedAllUser(u) || !(followingIds.has(u.userId) && followerIds.has(u.userId))
+      (u) =>
+        canSeeTotalUsersCount ||
+        isPinnedAllUser(u) ||
+        !(followingIds.has(u.userId) && followerIds.has(u.userId))
     );
-  }, [sortedAllUsers, followingIds, followerIds]);
+  }, [sortedAllUsers, followingIds, followerIds, canSeeTotalUsersCount]);
 
   // Users in your network (Added / Following OR Follow-back) who are currently online
   const onlineNetworkUsers = sortedAllUsers.filter(
@@ -165,6 +185,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
     const modeFiltered = sortedAllUsers.filter((u) => {
       if (
         filterMode === 'all' &&
+        !canSeeTotalUsersCount &&
         !isPinnedAllUser(u) &&
         followingIds.has(u.userId) &&
         followerIds.has(u.userId)
@@ -204,7 +225,7 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
       }
     }
     return { displayedUsers: [], isSimilarFallback: false };
-  }, [sortedAllUsers, searchTerm, filterMode, followerIds, followingIds, isUserGoldVerified]);
+  }, [sortedAllUsers, searchTerm, filterMode, followerIds, followingIds, isUserGoldVerified, canSeeTotalUsersCount]);
 
   const matchingGroups = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -453,7 +474,16 @@ export const AllUsersView: React.FC<AllUsersViewProps> = ({
                 {totalRegisteredAccounts.toLocaleString()} accounts
               </span>
             )}
-            <span className="text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={manualRefreshing}
+              title="Refresh users"
+              className="p-1.5 rounded-full text-slate-400 hover:text-[#7560DF] hover:bg-slate-100 dark:hover:bg-purple-900/30 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${manualRefreshing ? 'animate-spin' : ''}`} />
+            </button>
+            <span className="hidden sm:flex text-[11px] font-bold text-[#7560DF] dark:text-[#A798F8] items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" />
               Newest First
             </span>
