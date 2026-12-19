@@ -526,7 +526,7 @@ export function isUserOnlineNow(
   const seenMs = new Date(user.lastSeenAt).getTime();
   if (!Number.isFinite(seenMs)) return false;
   const diffMs = nowMs - seenMs;
-  return diffMs >= -15 * 1000 && diffMs < 45 * 1000;
+  return diffMs >= -15 * 1000 && diffMs < 240 * 1000;
 }
 
 export function formatLastSeen(isoString?: string, nowMs: number = Date.now()): string {
@@ -535,8 +535,8 @@ export function formatLastSeen(isoString?: string, nowMs: number = Date.now()): 
     const date = new Date(isoString);
     if (!Number.isFinite(date.getTime())) return 'Offline';
     const diffSec = Math.floor((nowMs - date.getTime()) / 1000);
-    if (diffSec >= -15 && diffSec < 45) return 'Online now';
-    if (diffSec < 60) return 'Last seen just now';
+    if (diffSec >= -15 && diffSec < 240) return 'Online now';
+    if (diffSec < 300) return 'Last seen just now';
     if (diffSec < 3600) return `Last seen ${Math.max(1, Math.floor(diffSec / 60))}m ago`;
     if (diffSec < 86400) {
       return `Last seen today at ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;

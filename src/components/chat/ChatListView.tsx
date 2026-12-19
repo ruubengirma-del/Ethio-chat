@@ -122,7 +122,6 @@ export const ChatListView: React.FC<ChatListViewProps> = ({
       if (tData.isPublic === true) pubList.push(tData);
     });
     setPublicTeams(pubList);
-    setListenerVersion((v) => v + 1);
   }, [currentUser, refreshDirectory]);
 
   const {

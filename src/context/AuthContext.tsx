@@ -648,15 +648,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const markOnline = () => {
+    const ONLINE_WRITE_THROTTLE_MS = 180_000;
+    let lastOnlineWriteMs = 0;
+
+    const markOnline = (force = false) => {
       if (disposed || document.visibilityState === 'hidden') return;
-      updateDoc(doc(db, 'users', uid), {
-        lastSeenAt: new Date().toISOString(),
-      }).catch(() => {});
+      const now = Date.now();
+      if (force || now - lastOnlineWriteMs >= ONLINE_WRITE_THROTTLE_MS) {
+        lastOnlineWriteMs = now;
+        updateDoc(doc(db, 'users', uid), {
+          lastSeenAt: new Date(now).toISOString(),
+        }).catch(() => {});
+      }
       void connectPresenceWs();
     };
 
     const markOffline = (useBeacon: boolean) => {
+      lastOnlineWriteMs = 0;
       const offlineIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
       updateDoc(doc(db, 'users', uid), {
         lastSeenAt: offlineIso,
@@ -671,7 +679,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (document.visibilityState === 'hidden') {
         markOffline(true);
       } else {
-        markOnline();
+        markOnline(true);
       }
     };
 
@@ -680,20 +688,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (document.visibilityState !== 'hidden') {
-      markOnline();
+      markOnline(true);
     } else {
       markOffline(true);
     }
 
     const interval = setInterval(() => {
       if (document.visibilityState !== 'hidden') {
-        markOnline();
+        markOnline(false);
       }
-    }, 20000);
+    }, ONLINE_WRITE_THROTTLE_MS);
 
-    window.addEventListener('focus', markOnline);
-    window.addEventListener('pageshow', markOnline);
-    window.addEventListener('online', markOnline);
+    const handleOnlineEvent = () => markOnline(false);
+
+    window.addEventListener('focus', handleOnlineEvent);
+    window.addEventListener('pageshow', handleOnlineEvent);
+    window.addEventListener('online', handleOnlineEvent);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -701,9 +711,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       disposed = true;
       clearInterval(interval);
-      window.removeEventListener('focus', markOnline);
-      window.removeEventListener('pageshow', markOnline);
-      window.removeEventListener('online', markOnline);
+      window.removeEventListener('focus', handleOnlineEvent);
+      window.removeEventListener('pageshow', handleOnlineEvent);
+      window.removeEventListener('online', handleOnlineEvent);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

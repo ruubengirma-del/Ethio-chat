@@ -29,23 +29,31 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
   const { t } = useLanguage();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [quotaExceeded, setQuotaExceeded] = useState<boolean>(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
   const [activeCommentsPost, setActiveCommentsPost] = useState<Post | null>(null);
-  const [listenerVersion, setListenerVersion] = useState<number>(0);
 
   const handleRefreshVideos = useCallback(async () => {
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
-    const snap = await getDocsFromServer(q).catch(() => getDocs(q));
-    const fresh: Post[] = [];
-    snap.forEach((docSnap) => {
-      const post = docSnap.data() as Post;
-      if (post.mediaType === 'video' && post.mediaUrl) {
-        fresh.push(post);
+    try {
+      const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(80));
+      const snap = await getDocsFromServer(q).catch(() => getDocs(q));
+      const fresh: Post[] = [];
+      snap.forEach((docSnap) => {
+        const post = docSnap.data() as Post;
+        if (post.mediaType === 'video' && post.mediaUrl) {
+          fresh.push(post);
+        }
+      });
+      setPosts(fresh);
+      setQuotaExceeded(false);
+      onMarkVideoSeen?.();
+    } catch (err) {
+      const code = String((err as { code?: string })?.code || '').toLowerCase();
+      const msg = String((err as { message?: string })?.message || '').toLowerCase();
+      if (code === 'resource-exhausted' || msg.includes('quota')) {
+        setQuotaExceeded(true);
       }
-    });
-    setPosts(fresh);
-    setListenerVersion((v) => v + 1);
-    onMarkVideoSeen?.();
+    }
   }, [onMarkVideoSeen]);
 
   const {
@@ -73,15 +81,21 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
           }
         });
         setPosts(list);
+        setQuotaExceeded(false);
         setLoading(false);
       },
       (err) => {
+        const code = String((err as { code?: string })?.code || '').toLowerCase();
+        const msg = String((err as { message?: string })?.message || '').toLowerCase();
+        if (code === 'resource-exhausted' || msg.includes('quota')) {
+          setQuotaExceeded(true);
+        }
         console.warn('Video feed listener error:', err);
         setLoading(false);
       }
     );
     return () => unsub();
-  }, [currentUser, listenerVersion]);
+  }, [currentUser]);
 
   const visibleVideos = useMemo(() => {
     return posts.filter((post) => {
@@ -165,6 +179,19 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
           ))}
         </div>
       ) : visibleVideos.length === 0 ? (
+        quotaExceeded ? (
+          <div className="bg-amber-50 dark:bg-amber-950/30 rounded-3xl p-8 border border-amber-200/80 dark:border-amber-800/50 text-center space-y-2.5">
+            <div className="w-12 h-12 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <Clapperboard className="w-6 h-6" />
+            </div>
+            <h4 className="font-bold text-base text-slate-900 dark:text-white">
+              Database daily read limit reached
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
+              Videos are safe, but Firestore&apos;s free daily read quota is temporarily exhausted and resets automatically at midnight Pacific.
+            </p>
+          </div>
+        ) : (
         <div className="bg-white dark:bg-[#16132b] rounded-3xl p-8 border border-slate-200/80 dark:border-purple-950/40 text-center space-y-3">
           <div className="w-14 h-14 rounded-full bg-[#7560DF]/10 text-[#7560DF] flex items-center justify-center mx-auto">
             <Clapperboard className="w-7 h-7" />
@@ -183,6 +210,7 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
             <span>{t('createPost')}</span>
           </button>
         </div>
+        )
       ) : (
         <div className="space-y-4">
           {visibleVideos.map((post) => (
