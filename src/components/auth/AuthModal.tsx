@@ -12,6 +12,7 @@ import {
   clearPendingSignupFlow,
 } from '../../lib/otpFlowPersistence';
 import {
+  isGisOriginAuthorized,
   preloadGoogleIdentity,
   promptInAppGoogleChooser,
 } from '../../lib/googleIdentity';
@@ -257,6 +258,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
         msg = 'Popup was blocked. Please allow popups or tap the Google button above / use Email & Password.';
       } else if (code === 'auth/popup-closed-by-user' || msg.includes('auth/popup-closed-by-user')) {
         msg = 'Google sign-in window was closed before completing.';
+      } else if (
+        code === 'auth/unauthorized-domain' ||
+        msg.includes('auth/unauthorized-domain') ||
+        msg.includes('origin_mismatch')
+      ) {
+        msg = 'Google Sign-In domain is not authorized yet. Please use Email & Password or contact admin.';
       }
       setErrorMsg(msg);
     },
@@ -440,6 +447,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     setSuccessMsg(null);
     setLoading(true);
     try {
+      // On external domains (like ethio-chat.onrender.com) where the GIS OAuth client
+      // origin isn't allowlisted, go straight through Firebase Auth's authorized handler
+      // inside the click gesture so users never hit "Error 400: origin_mismatch".
+      if (!isGisOriginAuthorized()) {
+        if (currentUser && savedAccounts.length > 0) {
+          setShowGoogleChooser(true);
+          return;
+        }
+        await signInWithGoogle();
+        return;
+      }
+
       // 1. Trigger in-app Google One Tap / FedCM chooser directly inside the app
       const res = await promptInAppGoogleChooser();
       if (res.status === 'credential') {

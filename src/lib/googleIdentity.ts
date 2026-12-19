@@ -63,12 +63,31 @@ export function getGoogleOAuthClientId(): string {
   return (firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '';
 }
 
+/**
+ * Checks whether the current browser origin is authorized for direct
+ * Google Identity Services (One Tap / FedCM / rendered button) calls.
+ * External custom domains (e.g. Render) are NOT automatically allowlisted on
+ * the AI Studio-managed OAuth client, so calling GIS directly there triggers
+ * Google's "Error 400: origin_mismatch". Those origins must authenticate via
+ * Firebase Auth's authorized handler (polished-liberty-l4mm2.firebaseapp.com).
+ */
+export function isGisOriginAuthorized(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  if (host.endsWith('.firebaseapp.com') || host.endsWith('.web.app')) return true;
+  if (host.endsWith('.run.app')) return true;
+  return false;
+}
+
 function getGisIdApi(): GoogleAccountsIdApi | null {
   if (typeof window === 'undefined') return null;
   return window.google?.accounts?.id || null;
 }
 
 export function preloadGoogleIdentity(): Promise<boolean> {
+  if (!isGisOriginAuthorized()) return Promise.resolve(false);
   if (getGisIdApi()) {
     ensureGisInitialized();
     return Promise.resolve(true);
@@ -146,6 +165,9 @@ function ensureGisInitialized(): boolean {
  * Must be invoked synchronously inside the click handler when GIS is preloaded.
  */
 export function promptInAppGoogleChooser(): Promise<InAppGooglePromptResult> {
+  if (!isGisOriginAuthorized()) {
+    return Promise.resolve({ status: 'unavailable', reason: 'origin_not_authorized' });
+  }
   const api = getGisIdApi();
   if (!api || !ensureGisInitialized()) {
     return Promise.resolve({ status: 'unavailable', reason: 'gis_not_loaded' });
@@ -216,7 +238,7 @@ export function renderInAppGoogleButton(
   container: HTMLElement | null,
   onCredential: (idToken: string) => void
 ): boolean {
-  if (!container) return false;
+  if (!container || !isGisOriginAuthorized()) return false;
   const api = getGisIdApi();
   if (!api || !ensureGisInitialized()) return false;
 
