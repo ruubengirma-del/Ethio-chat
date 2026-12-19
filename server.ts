@@ -169,8 +169,17 @@ function readConfigValue(key: string): string {
 
 function getEmailConfigState(): {
   configured: boolean;
-  provider: 'smtp' | 'gmail' | 'resend' | 'none';
+  provider: 'brevo' | 'resend' | 'sendgrid' | 'smtp' | 'gmail' | 'none';
 } {
+  if (readConfigValue('BREVO_API_KEY')) {
+    return { configured: true, provider: 'brevo' };
+  }
+  if (readConfigValue('RESEND_API_KEY')) {
+    return { configured: true, provider: 'resend' };
+  }
+  if (readConfigValue('SENDGRID_API_KEY')) {
+    return { configured: true, provider: 'sendgrid' };
+  }
   if (readConfigValue('SMTP_HOST') && readConfigValue('SMTP_USER') && readConfigValue('SMTP_PASS')) {
     return { configured: true, provider: 'smtp' };
   }
@@ -180,10 +189,36 @@ function getEmailConfigState(): {
   ) {
     return { configured: true, provider: 'gmail' };
   }
-  if (readConfigValue('RESEND_API_KEY')) {
-    return { configured: true, provider: 'resend' };
-  }
   return { configured: false, provider: 'none' };
+}
+
+function extractSenderEmail(raw: string): string {
+  const match = raw.match(/<([^>]+)>/);
+  return (match ? match[1] : raw).trim();
+}
+
+function isSmtpNetworkBlockedError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toUpperCase();
+  const msg = String((err as any)?.message || '').toLowerCase();
+  return (
+    code === 'ESOCKET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNECTION' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENETUNREACH' ||
+    msg.includes('connection timeout') ||
+    msg.includes('timed out')
+  );
+}
+
+function getEmailFailureMessage(reason: string | undefined, fallback: string): string {
+  if (reason === 'EMAIL_SERVICE_NOT_CONFIGURED') {
+    return 'Email delivery is not configured yet. Add BREVO_API_KEY, RESEND_API_KEY, SENDGRID_API_KEY, or Gmail/SMTP secrets.';
+  }
+  if (reason === 'SMTP_BLOCKED_ON_HOST') {
+    return 'Server host blocked outbound SMTP (Connection timeout). Add BREVO_API_KEY, RESEND_API_KEY, or SENDGRID_API_KEY in Render Environment Variables so verification codes send over HTTPS, or use Continue with Google.';
+  }
+  return reason || fallback;
 }
 
 function getEmailTransport(portOverride?: number) {
@@ -228,18 +263,147 @@ async function sendOutboundEmail(params: {
   html: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType: string }>;
 }): Promise<{ sent: boolean; provider?: string; reason?: string }> {
-  const primaryPort = Number(readConfigValue('SMTP_PORT') || 587);
-  const transporter = getEmailTransport(primaryPort);
   const gmailUser = readConfigValue('GMAIL_USER');
   const smtpSender = readConfigValue('SMTP_USER') || gmailUser;
   const configuredFrom =
-    readConfigValue('SMTP_FROM') ||
     readConfigValue('EMAIL_FROM') ||
+    readConfigValue('SMTP_FROM') ||
+    readConfigValue('BREVO_FROM') ||
     readConfigValue('RESEND_FROM');
+  const senderEmail =
+    extractSenderEmail(configuredFrom) ||
+    extractSenderEmail(smtpSender) ||
+    'no-reply@ethiochat.app';
   const fromAddress =
     configuredFrom ||
     (smtpSender ? `"Ethio Chat" <${smtpSender}>` : 'Ethio Chat <no-reply@ethiochat.app>');
 
+  let lastHttpsError = '';
+
+  // 1. Prefer HTTPS email APIs (port 443) because hosts like Render free tier
+  // block outbound SMTP ports 25, 465, and 587 causing "Connection timeout".
+  const brevoKey = readConfigValue('BREVO_API_KEY');
+  if (brevoKey) {
+    try {
+      const brevoFromEmail = extractSenderEmail(
+        readConfigValue('BREVO_FROM') || readConfigValue('EMAIL_FROM') || smtpSender || senderEmail
+      );
+      const bodyPayload: Record<string, unknown> = {
+        sender: { name: 'Ethio Chat', email: brevoFromEmail },
+        to: [{ email: params.to }],
+        subject: params.subject,
+        textContent: params.text,
+        htmlContent: params.html,
+      };
+      if (params.attachments && params.attachments.length > 0) {
+        bodyPayload.attachment = params.attachments.map((a) => ({
+          name: a.filename,
+          content: a.content.toString('base64'),
+        }));
+      }
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      if (resp.ok) {
+        return { sent: true, provider: 'brevo' };
+      }
+      const errText = await resp.text().catch(() => '');
+      lastHttpsError = errText || 'Brevo API rejected request';
+      console.error('Brevo email send failed:', resp.status, lastHttpsError);
+    } catch (err) {
+      lastHttpsError = err instanceof Error ? err.message : 'Brevo send failed';
+      console.error('Brevo email send error:', err);
+    }
+  }
+
+  const resendKey = readConfigValue('RESEND_API_KEY');
+  if (resendKey) {
+    try {
+      const resendFrom =
+        readConfigValue('RESEND_FROM') ||
+        readConfigValue('EMAIL_FROM') ||
+        'Ethio Chat <onboarding@resend.dev>';
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [params.to],
+          subject: params.subject,
+          text: params.text,
+          html: params.html,
+          attachments: params.attachments?.map((a) => ({
+            filename: a.filename,
+            content: a.content.toString('base64'),
+          })),
+        }),
+      });
+      if (resp.ok) {
+        return { sent: true, provider: 'resend' };
+      }
+      const errText = await resp.text().catch(() => '');
+      lastHttpsError = errText || 'Resend API rejected request';
+      console.error('Resend email send failed:', resp.status, lastHttpsError);
+    } catch (err) {
+      lastHttpsError = err instanceof Error ? err.message : 'Resend failed';
+      console.error('Resend email send error:', err);
+    }
+  }
+
+  const sendgridKey = readConfigValue('SENDGRID_API_KEY');
+  if (sendgridKey) {
+    try {
+      const sgFromEmail = extractSenderEmail(
+        readConfigValue('SENDGRID_FROM') || readConfigValue('EMAIL_FROM') || smtpSender || senderEmail
+      );
+      const sgPayload: Record<string, unknown> = {
+        personalizations: [{ to: [{ email: params.to }] }],
+        from: { email: sgFromEmail, name: 'Ethio Chat' },
+        subject: params.subject,
+        content: [
+          { type: 'text/plain', value: params.text },
+          { type: 'text/html', value: params.html },
+        ],
+      };
+      if (params.attachments && params.attachments.length > 0) {
+        sgPayload.attachments = params.attachments.map((a) => ({
+          filename: a.filename,
+          type: a.contentType,
+          content: a.content.toString('base64'),
+        }));
+      }
+      const resp = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sendgridKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(sgPayload),
+      });
+      if (resp.ok) {
+        return { sent: true, provider: 'sendgrid' };
+      }
+      const errText = await resp.text().catch(() => '');
+      lastHttpsError = errText || 'SendGrid API rejected request';
+      console.error('SendGrid email send failed:', resp.status, lastHttpsError);
+    } catch (err) {
+      lastHttpsError = err instanceof Error ? err.message : 'SendGrid send failed';
+      console.error('SendGrid email send error:', err);
+    }
+  }
+
+  // 2. Fallback to SMTP / Gmail (works on hosts allowing outbound ports 587/465)
+  const primaryPort = Number(readConfigValue('SMTP_PORT') || 587);
+  const transporter = getEmailTransport(primaryPort);
   if (transporter) {
     try {
       await transporter.sendMail({
@@ -252,9 +416,8 @@ async function sendOutboundEmail(params: {
       });
       return { sent: true, provider: gmailUser ? 'gmail' : 'smtp' };
     } catch (err) {
-      const code = String((err as any)?.code || '');
-      const fallbackPort = primaryPort === 465 ? 587 : 465;
-      if (code === 'ESOCKET' || code === 'ETIMEDOUT' || code === 'ECONNECTION' || code === 'ECONNREFUSED') {
+      if (isSmtpNetworkBlockedError(err)) {
+        const fallbackPort = primaryPort === 465 ? 587 : 465;
         const fallbackTransport = getEmailTransport(fallbackPort);
         if (fallbackTransport) {
           try {
@@ -269,47 +432,24 @@ async function sendOutboundEmail(params: {
             return { sent: true, provider: gmailUser ? 'gmail' : 'smtp' };
           } catch (fallbackErr) {
             console.error('SMTP fallback port send failed:', fallbackErr);
+            if (isSmtpNetworkBlockedError(fallbackErr)) {
+              return { sent: false, reason: 'SMTP_BLOCKED_ON_HOST' };
+            }
             return {
               sent: false,
               reason: fallbackErr instanceof Error ? fallbackErr.message : 'SMTP send failed',
             };
           }
         }
+        return { sent: false, reason: 'SMTP_BLOCKED_ON_HOST' };
       }
       console.error('SMTP email send failed:', err);
       return { sent: false, reason: err instanceof Error ? err.message : 'SMTP send failed' };
     }
   }
 
-  const resendKey = readConfigValue('RESEND_API_KEY');
-  if (resendKey) {
-    try {
-      const resp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: [params.to],
-          subject: params.subject,
-          text: params.text,
-          html: params.html,
-          attachments: params.attachments?.map((a) => ({
-            filename: a.filename,
-            content: a.content.toString('base64'),
-          })),
-        }),
-      });
-      if (resp.ok) {
-        return { sent: true, provider: 'resend' };
-      }
-      const errText = await resp.text();
-      return { sent: false, reason: errText || 'Resend API rejected request' };
-    } catch (err) {
-      return { sent: false, reason: err instanceof Error ? err.message : 'Resend failed' };
-    }
+  if (lastHttpsError) {
+    return { sent: false, reason: lastHttpsError };
   }
 
   return { sent: false, reason: 'EMAIL_SERVICE_NOT_CONFIGURED' };
@@ -1084,10 +1224,7 @@ app.post('/api/auth/send-reset-code', async (req, res) => {
     res.status(503).json({
       ok: false,
       code: emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED',
-      error:
-        emailRes.reason === 'EMAIL_SERVICE_NOT_CONFIGURED'
-          ? 'Email delivery (GMAIL_USER + GMAIL_APP_PASSWORD, SMTP_HOST/SMTP_USER/SMTP_PASS, or RESEND_API_KEY) is not configured in Settings > Secrets yet.'
-          : emailRes.reason || 'Failed to send verification code email.',
+      error: getEmailFailureMessage(emailRes.reason, 'Failed to send verification code email.'),
     });
     return;
   }
@@ -1105,7 +1242,7 @@ app.get('/api/auth/email-status', async (req, res) => {
     res.json({ ...base, verified: false, reason: 'EMAIL_SERVICE_NOT_CONFIGURED' });
     return;
   }
-  if (base.provider === 'resend') {
+  if (base.provider === 'brevo' || base.provider === 'resend' || base.provider === 'sendgrid') {
     res.json({ ...base, verified: true });
     return;
   }
@@ -1572,10 +1709,10 @@ app.post('/api/auth/send-email-change-code', async (req, res) => {
     res.status(503).json({
       ok: false,
       code: emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED',
-      error:
-        emailRes.reason === 'EMAIL_SERVICE_NOT_CONFIGURED'
-          ? 'Email delivery (GMAIL_USER + GMAIL_APP_PASSWORD, SMTP_HOST/SMTP_USER/SMTP_PASS, or RESEND_API_KEY) is not configured in Settings > Secrets yet.'
-          : emailRes.reason || 'Failed to send verification code to your current email.',
+      error: getEmailFailureMessage(
+        emailRes.reason,
+        'Failed to send verification code to your current email.'
+      ),
     });
     return;
   }
@@ -1778,10 +1915,7 @@ app.post('/api/auth/send-signup-code', async (req, res) => {
     res.status(503).json({
       ok: false,
       code: emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED',
-      error:
-        emailRes.reason === 'EMAIL_SERVICE_NOT_CONFIGURED'
-          ? 'Email delivery (GMAIL_USER + GMAIL_APP_PASSWORD, SMTP_HOST/SMTP_USER/SMTP_PASS, or RESEND_API_KEY) is not configured in Settings > Secrets yet.'
-          : emailRes.reason || 'Failed to send verification code email.',
+      error: getEmailFailureMessage(emailRes.reason, 'Failed to send verification code email.'),
     });
     return;
   }
