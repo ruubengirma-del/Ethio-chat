@@ -22,6 +22,7 @@ import {
   extractMentionUsernames,
   isUserOnlineNow,
   REACTION_EMOJIS_8,
+  POST_DELETED_EVENT,
 } from '../../lib/socialHelpers';
 import { formatRichPreviewText, isPureStickerMessage } from '../../lib/premiumEmojisAndStickers';
 import { dispatchPushNotification } from '../../lib/pushNotifications';
@@ -82,6 +83,18 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useBackHandler(Boolean(post), onClose);
+
+  useEffect(() => {
+    if (!post) return;
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (postId && postId === post.postId) {
+        onClose();
+      }
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    return () => window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+  }, [post, onClose]);
 
   useEffect(() => {
     if (!post) return;

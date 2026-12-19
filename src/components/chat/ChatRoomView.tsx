@@ -5,6 +5,7 @@ import { db } from '../../lib/firebase';
 import { 
   collection, 
   doc, 
+  getDoc,
   setDoc, 
   updateDoc, 
   deleteDoc,
@@ -29,7 +30,15 @@ import {
   syncPendingMessages 
 } from '../../lib/offlineSync';
 import { compressImage, processChatVideoFile } from '../../lib/mediaCompression';
-import { createAppNotification, CHAT_WALLPAPERS, isUserOnlineNow, formatLastSeen, saveMediaToDevice, saveTextToDevice } from '../../lib/socialHelpers';
+import {
+  createAppNotification,
+  CHAT_WALLPAPERS,
+  isUserOnlineNow,
+  formatLastSeen,
+  saveMediaToDevice,
+  saveTextToDevice,
+  POST_DELETED_EVENT,
+} from '../../lib/socialHelpers';
 import { dispatchPushNotification } from '../../lib/pushNotifications';
 import { AudioRecorder } from './AudioRecorder';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
@@ -130,7 +139,59 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [locallyHiddenIds, setLocallyHiddenIds] = useState<Set<string>>(new Set());
+  const [deletedSharedPostIds, setDeletedSharedPostIds] = useState<Set<string>>(new Set());
+  const checkedSharedPostIdsRef = useRef<Set<string>>(new Set());
   const [loadedMediaIds, setLoadedMediaIds] = useState<Set<string>>(new Set());
+
+  // Verify shared posts in the open chat still exist; mark deleted ones instantly
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      checkedSharedPostIdsRef.current.add(postId);
+      setDeletedSharedPostIds((prev) => {
+        if (prev.has(postId)) return prev;
+        const next = new Set(prev);
+        next.add(postId);
+        return next;
+      });
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    return () => window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+  }, []);
+
+  useEffect(() => {
+    const idsToCheck = Array.from(
+      new Set(
+        messages
+          .filter((m) => m.type === 'post' && m.sharedPostId && !checkedSharedPostIdsRef.current.has(m.sharedPostId))
+          .map((m) => m.sharedPostId as string)
+      )
+    );
+    if (idsToCheck.length === 0) return;
+
+    let cancelled = false;
+    idsToCheck.forEach((postId) => {
+      checkedSharedPostIdsRef.current.add(postId);
+      getDoc(doc(db, 'posts', postId))
+        .then((snap) => {
+          if (cancelled || snap.exists()) return;
+          setDeletedSharedPostIds((prev) => {
+            if (prev.has(postId)) return prev;
+            const next = new Set(prev);
+            next.add(postId);
+            return next;
+          });
+        })
+        .catch(() => {
+          checkedSharedPostIdsRef.current.delete(postId);
+        });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [messages]);
   const [pendingMediaDraft, setPendingMediaDraft] = useState<{
     type: 'image' | 'video';
     mediaUrl: string;
@@ -1817,72 +1878,86 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
 
                   {msg.type === 'post' && (
                     <div className="space-y-2 my-0.5">
-                      {msg.text && msg.text !== (msg.sharedPostContent || '').slice(0, 120) && (
-                        <p className="leading-relaxed whitespace-pre-wrap break-words">
-                          <PremiumRichText text={msg.text} onAccentSurface={isMine} stickerSize="sm" />
-                        </p>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (msg.sharedPostId && onOpenSharedPost) {
-                            onOpenSharedPost(msg.sharedPostId);
-                          }
-                        }}
-                        className={`w-full text-left rounded-xl p-2.5 border transition-colors space-y-1.5 ${
-                          isMine
-                            ? 'bg-white/15 border-white/25 hover:bg-white/20 text-white'
-                            : 'bg-slate-50 dark:bg-[#2a244b] border-slate-200 dark:border-purple-900/50 hover:bg-slate-100 dark:hover:bg-[#332c5a]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide opacity-80">
-                          <span>📌 {t('sharedPostLabel')}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0" />
+                      {msg.sharedPostId && deletedSharedPostIds.has(msg.sharedPostId) ? (
+                        <div
+                          className={`w-full text-left rounded-xl p-2.5 border text-xs italic opacity-80 ${
+                            isMine
+                              ? 'bg-white/10 border-white/20 text-white'
+                              : 'bg-slate-100 dark:bg-[#241f3f] border-slate-200 dark:border-purple-900/40 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          This post was deleted.
                         </div>
-                        <div className="flex items-center gap-2">
-                          <img
-                            src={
-                              msg.sharedPostAuthorPhoto ||
-                              `https://api.dicebear.com/7.x/bottts/svg?seed=${msg.sharedPostAuthorUsername || 'member'}`
-                            }
-                            alt={msg.sharedPostAuthorName || 'Author'}
-                            className="w-6 h-6 rounded-full object-cover shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">
-                              <StyledUserName
-                                userId={msg.sharedPostAuthorId}
-                                name={msg.sharedPostAuthorName || 'Ethio Chat User'}
-                                onColoredSurface={isMine}
-                              />
+                      ) : (
+                        <>
+                          {msg.text && msg.text !== (msg.sharedPostContent || '').slice(0, 120) && (
+                            <p className="leading-relaxed whitespace-pre-wrap break-words">
+                              <PremiumRichText text={msg.text} onAccentSurface={isMine} stickerSize="sm" />
                             </p>
-                            {msg.sharedPostAuthorUsername && (
-                              <p className="text-[10px] opacity-80 truncate">
-                                @{msg.sharedPostAuthorUsername}
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (msg.sharedPostId && onOpenSharedPost) {
+                                onOpenSharedPost(msg.sharedPostId);
+                              }
+                            }}
+                            className={`w-full text-left rounded-xl p-2.5 border transition-colors space-y-1.5 ${
+                              isMine
+                                ? 'bg-white/15 border-white/25 hover:bg-white/20 text-white'
+                                : 'bg-slate-50 dark:bg-[#2a244b] border-slate-200 dark:border-purple-900/50 hover:bg-slate-100 dark:hover:bg-[#332c5a]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wide opacity-80">
+                              <span>📌 {t('sharedPostLabel')}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <img
+                                src={
+                                  msg.sharedPostAuthorPhoto ||
+                                  `https://api.dicebear.com/7.x/bottts/svg?seed=${msg.sharedPostAuthorUsername || 'member'}`
+                                }
+                                alt={msg.sharedPostAuthorName || 'Author'}
+                                className="w-6 h-6 rounded-full object-cover shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">
+                                  <StyledUserName
+                                    userId={msg.sharedPostAuthorId}
+                                    name={msg.sharedPostAuthorName || 'Ethio Chat User'}
+                                    onColoredSurface={isMine}
+                                  />
+                                </p>
+                                {msg.sharedPostAuthorUsername && (
+                                  <p className="text-[10px] opacity-80 truncate">
+                                    @{msg.sharedPostAuthorUsername}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            {msg.sharedPostContent && (
+                              <p className="text-xs line-clamp-3 opacity-95 leading-snug">
+                                <PremiumRichText text={msg.sharedPostContent} onAccentSurface={isMine} stickerSize="sm" />
                               </p>
                             )}
-                          </div>
-                        </div>
-                        {msg.sharedPostContent && (
-                          <p className="text-xs line-clamp-3 opacity-95 leading-snug">
-                            <PremiumRichText text={msg.sharedPostContent} onAccentSurface={isMine} stickerSize="sm" />
-                          </p>
-                        )}
-                        {msg.sharedPostMediaUrl && msg.sharedPostMediaType === 'image' && (
-                          <img
-                            src={msg.sharedPostMediaUrl}
-                            alt="Shared post media"
-                            className="w-full max-h-36 object-cover rounded-lg mt-1"
-                          />
-                        )}
-                        {msg.sharedPostMediaType === 'video' && (
-                          <div className="text-[11px] font-semibold opacity-90 flex items-center gap-1 pt-0.5">
-                            <Film className="w-3.5 h-3.5" />
-                            <span>Video post attached</span>
-                          </div>
-                        )}
-                      </button>
+                            {msg.sharedPostMediaUrl && msg.sharedPostMediaType === 'image' && (
+                              <img
+                                src={msg.sharedPostMediaUrl}
+                                alt="Shared post media"
+                                className="w-full max-h-36 object-cover rounded-lg mt-1"
+                              />
+                            )}
+                            {msg.sharedPostMediaType === 'video' && (
+                              <div className="text-[11px] font-semibold opacity-90 flex items-center gap-1 pt-0.5">
+                                <Film className="w-3.5 h-3.5" />
+                                <span>Video post attached</span>
+                              </div>
+                            )}
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
 

@@ -21,7 +21,9 @@ import {
   isUserOnlineNow,
   searchUsersWithFallback,
   searchPostsWithFallback,
-  sortUsersWithPinnedFirst
+  sortUsersWithPinnedFirst,
+  POST_CREATED_EVENT,
+  POST_DELETED_EVENT,
 } from '../../lib/socialHelpers';
 import { Post, UserProfile, ChatParticipant, SocialGroup, Team, TeamMember } from '../../types';
 import { GoldVerifiedBadge } from './GoldVerifiedBadge';
@@ -103,6 +105,25 @@ export const UserSearchModal: React.FC<UserSearchModalProps> = ({
     );
     return () => unsub();
   }, [isOpen]);
+
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      setAllPosts((prev) => prev.filter((p) => p.postId !== postId));
+    };
+    const onCreated = (evt: Event) => {
+      const post = (evt as CustomEvent<{ post?: Post }>).detail?.post;
+      if (!post?.postId) return;
+      setAllPosts((prev) => [post, ...prev.filter((p) => p.postId !== post.postId)]);
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    window.addEventListener(POST_CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+      window.removeEventListener(POST_CREATED_EVENT, onCreated);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;

@@ -13,7 +13,7 @@ import {
   collection,
   onSnapshot,
 } from 'firebase/firestore';
-import { createAppNotification, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
+import { createAppNotification, deletePostEverywhere, isUserOnlineNow, recordViewStat, saveMediaToDevice } from '../../lib/socialHelpers';
 import { formatRichPreviewText } from '../../lib/premiumEmojisAndStickers';
 import {
   Heart,
@@ -280,10 +280,12 @@ export const PostCard: React.FC<PostCardProps> = ({
   const handleDeletePost = async () => {
     setShowMoreMenu(false);
     try {
-      await deleteDoc(doc(db, 'posts', post.postId));
-      if (post.mediaType === 'video' && post.mediaUrl) {
-        await deletePersistedVideoMedia(post.mediaUrl);
-      }
+      await deletePostEverywhere(post.postId, {
+        onAfterDelete:
+          post.mediaType === 'video' && post.mediaUrl
+            ? () => deletePersistedVideoMedia(post.mediaUrl)
+            : undefined,
+      });
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `posts/${post.postId}`);
     }

@@ -4,7 +4,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
 import { collection, query, orderBy, onSnapshot, getDocs, getDocsFromServer, limit } from 'firebase/firestore';
 import { Post } from '../../types';
-import { isAudienceVisibleToUser } from '../../lib/socialHelpers';
+import { isAudienceVisibleToUser, POST_CREATED_EVENT, POST_DELETED_EVENT } from '../../lib/socialHelpers';
 import { PostCard } from '../feed/PostCard';
 import { CreatePostModal } from '../feed/CreatePostModal';
 import { CommentsModal } from '../feed/CommentsModal';
@@ -96,6 +96,26 @@ export const VideoFeedView: React.FC<VideoFeedViewProps> = ({
     );
     return () => unsub();
   }, [currentUser]);
+
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      setPosts((prev) => prev.filter((p) => p.postId !== postId));
+      setActiveCommentsPost((prev) => (prev?.postId === postId ? null : prev));
+    };
+    const onCreated = (evt: Event) => {
+      const post = (evt as CustomEvent<{ post?: Post }>).detail?.post;
+      if (!post?.postId || post.mediaType !== 'video' || !post.mediaUrl) return;
+      setPosts((prev) => [post, ...prev.filter((p) => p.postId !== post.postId)]);
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    window.addEventListener(POST_CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+      window.removeEventListener(POST_CREATED_EVENT, onCreated);
+    };
+  }, []);
 
   const visibleVideos = useMemo(() => {
     return posts.filter((post) => {

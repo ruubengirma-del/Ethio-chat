@@ -5,7 +5,6 @@ import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
 import {
   collection,
-  deleteDoc,
   doc,
   getDocs,
   query,
@@ -18,6 +17,7 @@ import {
   ADMIN_MODERATION_EMAIL,
   REPORT_REASONS,
   createAppNotification,
+  deletePostEverywhere,
 } from '../../lib/socialHelpers';
 import { useBackHandler } from '../../lib/backNavigation';
 import {
@@ -165,7 +165,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({ post, isOpen, onClose 
       }).catch(() => {});
 
       if (uniquePostReporters.size >= 100) {
-        await deleteDoc(doc(db, 'posts', post.postId)).catch(() => {});
+        await deletePostEverywhere(post.postId).catch(() => {});
         await createAppNotification({
           recipientId: post.authorId,
           actor: userProfile,

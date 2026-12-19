@@ -14,7 +14,12 @@ import {
   limit
 } from 'firebase/firestore';
 import { Post, Story } from '../../types';
-import { isAudienceVisibleToUser, isUserOnlineNow } from '../../lib/socialHelpers';
+import {
+  isAudienceVisibleToUser,
+  isUserOnlineNow,
+  POST_CREATED_EVENT,
+  POST_DELETED_EVENT,
+} from '../../lib/socialHelpers';
 import { PostCard } from './PostCard';
 import { CreatePostModal } from './CreatePostModal';
 import { CommentsModal } from './CommentsModal';
@@ -257,6 +262,27 @@ export const FeedView: React.FC<FeedViewProps> = ({
     return () => unsubscribe();
   }, [currentUser]);
 
+  // Keep Home feed instantly synced on local post creation or deletion
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      setPosts((prev) => prev.filter((p) => p.postId !== postId));
+      setActiveCommentsPost((prev) => (prev?.postId === postId ? null : prev));
+    };
+    const onCreated = (evt: Event) => {
+      const post = (evt as CustomEvent<{ post?: Post }>).detail?.post;
+      if (!post?.postId) return;
+      setPosts((prev) => [post, ...prev.filter((p) => p.postId !== post.postId)]);
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    window.addEventListener(POST_CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+      window.removeEventListener(POST_CREATED_EVENT, onCreated);
+    };
+  }, []);
+
   // Real-time snapshot listener on stories (auto-delete expired stories after 24h)
   useEffect(() => {
     const q = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60));
@@ -406,14 +432,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
       )}
 
       {focusedPostId && (
-        <div className="px-4 py-2.5 rounded-2xl bg-[#7560DF]/10 dark:bg-[#7560DF]/20 border border-[#7560DF]/30 flex items-center justify-between text-xs">
+        <div className="px-4 py-2.5 rounded-2xl bg-[#7560DF]/10 dark:bg-[#7560DF]/20 border border-[#7560DF]/30 flex items-center justify-between gap-2 text-xs">
           <span className="font-bold text-[#7560DF] dark:text-[#B09EFC]">
-            Viewing shared post link
+            {!loading && !posts.some((p) => p.postId === focusedPostId)
+              ? 'This post was deleted or is no longer available.'
+              : 'Viewing shared post link'}
           </span>
           {onClearFocusedPost && (
             <button
               onClick={onClearFocusedPost}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7560DF] text-white font-bold text-[11px]"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7560DF] text-white font-bold text-[11px] shrink-0"
             >
               <X className="w-3 h-3" />
               <span>Show All Home</span>

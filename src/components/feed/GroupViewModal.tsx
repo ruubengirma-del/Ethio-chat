@@ -15,7 +15,7 @@ import {
   increment
 } from 'firebase/firestore';
 import { SocialGroup, Post } from '../../types';
-import { isAudienceVisibleToUser } from '../../lib/socialHelpers';
+import { isAudienceVisibleToUser, POST_CREATED_EVENT, POST_DELETED_EVENT } from '../../lib/socialHelpers';
 import { PostCard } from './PostCard';
 import { CreatePostModal } from './CreatePostModal';
 import { CommentsModal } from './CommentsModal';
@@ -110,6 +110,26 @@ export const GroupViewModal: React.FC<GroupViewModalProps> = ({
       }
     );
     return () => unsub();
+  }, [groupId]);
+
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      setGroupPosts((prev) => prev.filter((p) => p.postId !== postId));
+      setActiveCommentsPost((prev) => (prev?.postId === postId ? null : prev));
+    };
+    const onCreated = (evt: Event) => {
+      const post = (evt as CustomEvent<{ post?: Post }>).detail?.post;
+      if (!post?.postId || !groupId || post.groupId !== groupId) return;
+      setGroupPosts((prev) => [post, ...prev.filter((p) => p.postId !== post.postId)]);
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    window.addEventListener(POST_CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+      window.removeEventListener(POST_CREATED_EVENT, onCreated);
+    };
   }, [groupId]);
 
   const visiblePosts = useMemo(() => {

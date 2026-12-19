@@ -6,6 +6,7 @@ import { doc, setDoc, writeBatch } from 'firebase/firestore';
 import { compressImage, processPostVideoFile } from '../../lib/mediaCompression';
 import {
   dispatchMentionNotifications,
+  emitPostCreated,
   NON_VERIFIED_POST_MAX_CHARS,
 } from '../../lib/socialHelpers';
 import { Post, MediaType, AudienceVisibility } from '../../types';
@@ -213,8 +214,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     const newPost: Post = {
       postId,
       authorId: userProfile.userId,
-      authorUsername: userProfile.username,
-      authorDisplayName: userProfile.displayName,
+      authorUsername: (userProfile.username || 'user').slice(0, 50),
+      authorDisplayName: (userProfile.displayName || userProfile.username || 'Ethio User').slice(0, 100),
       authorPhotoURL: userProfile.photoURL,
       content: content.trim(),
       ...(isVerified && textColor !== 'default' ? { textColor } : {}),
@@ -248,6 +249,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
     try {
       await setDoc(doc(db, 'posts', postId), newPost);
+      emitPostCreated(newPost);
 
       // Persist all photos (up to 200) in subcollection in safe batched chunks of 15
       if (isMultiPhoto) {

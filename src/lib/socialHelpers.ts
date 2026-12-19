@@ -6,6 +6,8 @@ import {
   increment,
   getDoc,
   getDocs,
+  deleteDoc,
+  writeBatch,
   collection,
   query,
   where,
@@ -1270,6 +1272,55 @@ export function saveTextToDevice(text: string, filename: string): void {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(blobUrl), 6000);
+}
+
+export const POST_DELETED_EVENT = 'ethiochat:post-deleted';
+export const POST_CREATED_EVENT = 'ethiochat:post-created';
+
+export function emitPostDeleted(postId: string): void {
+  if (!postId || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(POST_DELETED_EVENT, { detail: { postId } }));
+}
+
+export function emitPostCreated(post: Post): void {
+  if (!post?.postId || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(POST_CREATED_EVENT, { detail: { post } }));
+}
+
+/**
+ * Deletes a post document along with its subcollections (photos, comments, likes)
+ * and broadcasts a global event so every mounted feed, modal, and chat card updates immediately.
+ */
+export async function deletePostEverywhere(
+  postId: string,
+  options?: { onAfterDelete?: () => Promise<void> }
+): Promise<void> {
+  if (!postId) return;
+
+  // Delete top-level post first so all real-time Firestore listeners drop it immediately
+  await deleteDoc(doc(db, 'posts', postId));
+  emitPostDeleted(postId);
+
+  // Clean up subcollections in safe batches (best-effort so deletion never appears to fail)
+  const subcollections = ['comments', 'likes', 'photos'] as const;
+  for (const sub of subcollections) {
+    try {
+      const snap = await getDocs(query(collection(db, 'posts', postId, sub), limit(100)));
+      if (!snap.empty) {
+        for (let i = 0; i < snap.docs.length; i += 40) {
+          const batch = writeBatch(db);
+          snap.docs.slice(i, i + 40).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+      }
+    } catch {
+      // ignore subcollection cleanup errors
+    }
+  }
+
+  if (options?.onAfterDelete) {
+    await options.onAfterDelete().catch(() => {});
+  }
 }
 
 

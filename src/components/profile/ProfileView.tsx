@@ -4,7 +4,14 @@ import { useLanguage } from '../../context/LanguageContext';
 import { db } from '../../lib/firebase';
 import { collection, query, where, onSnapshot, doc, getDocs, getDoc, getDocsFromServer, getDocFromServer } from 'firebase/firestore';
 import { UserProfile, Post, ChatParticipant, FollowRecord } from '../../types';
-import { isAudienceVisibleToUser, recordViewStat, isUserOnlineNow, formatLastSeen } from '../../lib/socialHelpers';
+import {
+  isAudienceVisibleToUser,
+  recordViewStat,
+  isUserOnlineNow,
+  formatLastSeen,
+  POST_CREATED_EVENT,
+  POST_DELETED_EVENT,
+} from '../../lib/socialHelpers';
 import { compressImage, deletePersistedVideoMedia, processProfileVideoFile } from '../../lib/mediaCompression';
 import { readPendingEmailChangeFlow } from '../../lib/otpFlowPersistence';
 import { PostCard } from '../feed/PostCard';
@@ -204,6 +211,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
     return () => unsub();
   }, [targetId, currentUser, listenerVersion]);
+
+  useEffect(() => {
+    const onDeleted = (evt: Event) => {
+      const postId = (evt as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      setUserPosts((prev) => prev.filter((p) => p.postId !== postId));
+      setActiveCommentsPost((prev) => (prev?.postId === postId ? null : prev));
+    };
+    const onCreated = (evt: Event) => {
+      const post = (evt as CustomEvent<{ post?: Post }>).detail?.post;
+      if (!post?.postId || post.authorId !== targetId) return;
+      if (!isAudienceVisibleToUser(post, currentUser?.uid)) return;
+      setUserPosts((prev) => [post, ...prev.filter((p) => p.postId !== post.postId)]);
+    };
+    window.addEventListener(POST_DELETED_EVENT, onDeleted);
+    window.addEventListener(POST_CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(POST_DELETED_EVENT, onDeleted);
+      window.removeEventListener(POST_CREATED_EVENT, onCreated);
+    };
+  }, [targetId, currentUser?.uid]);
 
   // Load followers or following list when modal opens (OWNER ONLY)
   const openFollowListModal = async (type: 'followers' | 'following') => {
