@@ -403,96 +403,159 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const userDocRef = doc(db, 'users', currentUser.uid);
-    const unsubProfile = onSnapshot(userDocRef, async (snap) => {
-      if (snap.exists()) {
-        const prof = snap.data() as UserProfile;
+    let recoveryCancelled = false;
+    let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+    let recoveryInFlight = false;
 
-        // Cross-device password change check: if another device changed passwordVersion, ask ONCE on this device
-        const remoteVer = Number(prof.passwordVersion || 0);
-        const localVer = getStoredPasswordVersion(prof.userId);
-        if (remoteVer > 0 && localVer > 0 && remoteVer !== localVer) {
-          setPendingReauth({ email: prof.email, reason: 'password_changed' });
-          localStorage.removeItem(LOCAL_SESSION_KEY);
-          clearAccountVaultSession(prof.userId).catch(() => {});
-          firebaseSignOut(auth).catch(() => {});
-          setCurrentUser(null);
-          setUserProfile(null);
+    const recoverMissingProfile = async (attempt = 0) => {
+      if (recoveryCancelled || recoveryInFlight) return;
+      if (creatingAccountInFlightRef.current || interactiveLoginInFlightRef.current) {
+        if (attempt < 5) {
+          if (recoveryTimer) clearTimeout(recoveryTimer);
+          recoveryTimer = setTimeout(() => {
+            void recoverMissingProfile(attempt + 1);
+          }, 1500);
+        }
+        return;
+      }
+
+      recoveryInFlight = true;
+      try {
+        // Re-check server before creating so a stale cache never overwrites an existing profile
+        const freshSnap = await getDocFromServer(userDocRef)
+          .catch(() => getDoc(userDocRef))
+          .catch(() => null);
+        if (recoveryCancelled) return;
+        if (freshSnap && freshSnap.exists()) {
+          const existingProf = freshSnap.data() as UserProfile;
+          setUserProfile(existingProf);
+          upsertUserInDirectory(existingProf);
           return;
         }
-        if (remoteVer > 0 && localVer === 0) {
-          storePasswordVersion(prof.userId, remoteVer);
-        }
-
-        setUserProfile(prof);
-        if (prof.username && /^[a-z0-9_]{3,30}$/.test(prof.username.trim().toLowerCase())) {
-          claimUsernameLock(prof.username, prof.userId).catch(() => {});
-        }
-        // Auto-lift Warning if user reached 400,000+ post shares within the current month
-        const nowMonth = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`;
-        if (
-          prof.warningActive &&
-          prof.monthlySharesMonth === nowMonth &&
-          (prof.monthlySharesCount || 0) >= 400000
-        ) {
-          updateDoc(userDocRef, {
-            warningActive: false,
-            warningClearedReason: '400k_monthly_shares',
-            updatedAt: new Date().toISOString(),
-          }).catch(() => {});
-        }
-        const sessionType: 'local' | 'firebase' = 'firebase';
-        setSavedAccounts(
-          persistSavedAccount({
-            uid: prof.userId,
-            email: prof.email,
-            username: prof.username,
-            displayName: prof.displayName,
-            photoURL: prof.photoURL,
-            sessionType,
-            passwordVersion: remoteVer || localVer || undefined,
-          })
-        );
-      } else {
-        if (creatingAccountInFlightRef.current) {
+        if (!freshSnap && attempt < 2) {
+          recoveryTimer = setTimeout(() => {
+            void recoverMissingProfile(attempt + 1);
+          }, 2000 * (attempt + 1));
           return;
         }
+        if (!freshSnap) return;
+
         const authEmail = (currentUser.email || '').trim().toLowerCase().slice(0, 200);
         const rawFallback = (authEmail.split('@')[0] || `user_${currentUser.uid.slice(0, 6)}`)
           .toLowerCase()
           .replace(/[^a-z0-9_]/g, '');
         const username = await findUniqueUsernameForAutoCreate(rawFallback, currentUser.uid);
-        const safeDisplayName = (currentUser.displayName || username || 'Ethio User').trim().slice(0, 100) || username;
+        const safeDisplayName =
+          (currentUser.displayName || username || 'Ethio User').trim().slice(0, 100) || username;
+        const nowIso = new Date().toISOString();
         const newProfile: UserProfile = {
           userId: currentUser.uid,
           username,
           displayName: safeDisplayName,
           email: authEmail,
-          photoURL: currentUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
+          photoURL:
+            currentUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
           bio: 'Hello! I am using Ethio Chat ✨',
           followersCount: 0,
           followingCount: 0,
           hideOnlineStatus: false,
-          lastSeenAt: new Date().toISOString(),
+          lastSeenAt: nowIso,
           profileViewsCount: 0,
-          createdAt: new Date().toISOString()
+          createdAt: nowIso,
         };
-        try {
-          await claimUsernameLock(username, currentUser.uid).catch(() => {});
-          if (authEmail) {
-            await claimEmailLock(authEmail, currentUser.uid).catch(() => {});
-          }
-          await setDoc(userDocRef, newProfile);
-          setUserProfile(newProfile);
-          upsertUserInDirectory(newProfile);
-        } catch (err) {
-          console.warn('Failed to initialize user document:', err);
-        }
-      }
-    }, (error) => {
-      console.warn('Profile listener notice:', error);
-    });
 
-    return () => unsubProfile();
+        await claimUsernameLock(username, currentUser.uid).catch(() => {});
+        if (authEmail) {
+          await claimEmailLock(authEmail, currentUser.uid).catch(() => {});
+        }
+        await setDoc(userDocRef, newProfile);
+        if (recoveryCancelled) return;
+        setUserProfile(newProfile);
+        upsertUserInDirectory(newProfile);
+      } catch (err) {
+        console.warn('Failed to initialize user document:', err);
+        const code = String((err as { code?: string })?.code || '').toLowerCase();
+        if (
+          !recoveryCancelled &&
+          attempt < 2 &&
+          code !== 'permission-denied' &&
+          code !== 'resource-exhausted'
+        ) {
+          recoveryTimer = setTimeout(() => {
+            void recoverMissingProfile(attempt + 1);
+          }, 2500 * (attempt + 1));
+        }
+      } finally {
+        recoveryInFlight = false;
+      }
+    };
+
+    const unsubProfile = onSnapshot(
+      userDocRef,
+      async (snap) => {
+        if (snap.exists()) {
+          const prof = snap.data() as UserProfile;
+
+          // Cross-device password change check: if another device changed passwordVersion, ask ONCE on this device
+          const remoteVer = Number(prof.passwordVersion || 0);
+          const localVer = getStoredPasswordVersion(prof.userId);
+          if (remoteVer > 0 && localVer > 0 && remoteVer !== localVer) {
+            setPendingReauth({ email: prof.email, reason: 'password_changed' });
+            localStorage.removeItem(LOCAL_SESSION_KEY);
+            clearAccountVaultSession(prof.userId).catch(() => {});
+            firebaseSignOut(auth).catch(() => {});
+            setCurrentUser(null);
+            setUserProfile(null);
+            return;
+          }
+          if (remoteVer > 0 && localVer === 0) {
+            storePasswordVersion(prof.userId, remoteVer);
+          }
+
+          setUserProfile(prof);
+          upsertUserInDirectory(prof);
+          if (prof.username && /^[a-z0-9_]{3,30}$/.test(prof.username.trim().toLowerCase())) {
+            claimUsernameLock(prof.username, prof.userId).catch(() => {});
+          }
+          // Auto-lift Warning if user reached 400,000+ post shares within the current month
+          const nowMonth = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`;
+          if (
+            prof.warningActive &&
+            prof.monthlySharesMonth === nowMonth &&
+            (prof.monthlySharesCount || 0) >= 400000
+          ) {
+            updateDoc(userDocRef, {
+              warningActive: false,
+              warningClearedReason: '400k_monthly_shares',
+              updatedAt: new Date().toISOString(),
+            }).catch(() => {});
+          }
+          const sessionType: 'local' | 'firebase' = 'firebase';
+          setSavedAccounts(
+            persistSavedAccount({
+              uid: prof.userId,
+              email: prof.email,
+              username: prof.username,
+              displayName: prof.displayName,
+              photoURL: prof.photoURL,
+              sessionType,
+              passwordVersion: remoteVer || localVer || undefined,
+            })
+          );
+        } else {
+          void recoverMissingProfile(0);
+        }
+      },
+      (error) => {
+        console.warn('Profile listener notice:', error);
+      }
+    );
+
+    return () => {
+      recoveryCancelled = true;
+      if (recoveryTimer) clearTimeout(recoveryTimer);
+      unsubProfile();
+    };
   }, [currentUser]);
 
   // Register & listen to logged-in devices
@@ -1554,7 +1617,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: nowIso,
         };
         await claimUsernameLock(recoveredUsername, cred.user.uid).catch(() => {});
-        await setDoc(doc(db, 'users', cred.user.uid), recoveredProfile).catch(() => {});
+        try {
+          await setDoc(doc(db, 'users', cred.user.uid), recoveredProfile);
+        } catch {
+          await new Promise((r) => setTimeout(r, 800));
+          await setDoc(doc(db, 'users', cred.user.uid), recoveredProfile).catch(() => {});
+        }
         setUserProfile(recoveredProfile);
         upsertUserInDirectory(recoveredProfile);
       }
@@ -1809,11 +1877,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw lockErr;
       }
 
+      const safeDisplayName = finalDisplayName.slice(0, 100) || cleanUsername;
+      const safeEmail = normalizedEmail.slice(0, 200);
       const profile: UserProfile = {
         userId: res.user.uid,
         username: cleanUsername,
-        displayName: finalDisplayName,
-        email: normalizedEmail,
+        displayName: safeDisplayName,
+        email: safeEmail,
         photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanUsername}`,
         bio: 'Just joined Ethio Chat! 🇪🇹✨',
         followersCount: 0,
@@ -1825,23 +1895,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       try {
-        await updateProfile(res.user, {
-          displayName: finalDisplayName
-        });
-        await claimEmailLock(normalizedEmail, res.user.uid);
-        await setDoc(doc(db, 'users', res.user.uid), profile);
-        await recordDeviceCreatedAccount({
-          deviceId: deviceCheck.deviceId,
-          userId: res.user.uid,
-          bypassForOwnerOrAdmin,
-          existingUids: deviceCheck.existingUids,
-        });
+        try {
+          await setDoc(doc(db, 'users', res.user.uid), profile);
+        } catch {
+          await new Promise((r) => setTimeout(r, 800));
+          await setDoc(doc(db, 'users', res.user.uid), profile);
+        }
       } catch (setupErr) {
         await releaseUsernameLock(cleanUsername).catch(() => {});
-        await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(normalizedEmail))).catch(() => {});
+        await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(safeEmail))).catch(() => {});
         await deleteUser(res.user).catch(() => firebaseSignOut(auth).catch(() => {}));
         throw setupErr;
       }
+
+      await updateProfile(res.user, {
+        displayName: safeDisplayName
+      }).catch(() => {});
+      await claimEmailLock(safeEmail, res.user.uid).catch(() => {});
+      await recordDeviceCreatedAccount({
+        deviceId: deviceCheck.deviceId,
+        userId: res.user.uid,
+        bypassForOwnerOrAdmin,
+        existingUids: deviceCheck.existingUids,
+      }).catch(() => {});
 
       clearStoredPasswordVersion(res.user.uid);
       localStorage.removeItem(LOCAL_SESSION_KEY);
@@ -1905,11 +1981,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw lockErr;
       }
 
+      const safeDisplayName = finalDisplayName.slice(0, 100) || cleanUsername;
+      const safeEmail = normalizedEmail.slice(0, 200);
       const profile: UserProfile = {
         userId: res.user.uid,
         username: cleanUsername,
-        displayName: finalDisplayName,
-        email: normalizedEmail,
+        displayName: safeDisplayName,
+        email: safeEmail,
         photoURL: `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanUsername}`,
         bio: 'Just joined Ethio Chat! 🇪🇹✨',
         followersCount: 0,
@@ -1921,23 +1999,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       try {
-        await updateProfile(res.user, {
-          displayName: finalDisplayName
-        });
-        await claimEmailLock(normalizedEmail, res.user.uid);
-        await setDoc(doc(db, 'users', res.user.uid), profile);
-        await recordDeviceCreatedAccount({
-          deviceId: deviceCheck.deviceId,
-          userId: res.user.uid,
-          bypassForOwnerOrAdmin,
-          existingUids: deviceCheck.existingUids,
-        });
+        try {
+          await setDoc(doc(db, 'users', res.user.uid), profile);
+        } catch {
+          await new Promise((r) => setTimeout(r, 800));
+          await setDoc(doc(db, 'users', res.user.uid), profile);
+        }
       } catch (setupErr) {
         await releaseUsernameLock(cleanUsername).catch(() => {});
-        await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(normalizedEmail))).catch(() => {});
+        await deleteDoc(doc(db, 'emailLocks', emailToRegistryId(safeEmail))).catch(() => {});
         await deleteUser(res.user).catch(() => firebaseSignOut(auth).catch(() => {}));
         throw setupErr;
       }
+
+      await updateProfile(res.user, {
+        displayName: safeDisplayName
+      }).catch(() => {});
+      await claimEmailLock(safeEmail, res.user.uid).catch(() => {});
+      await recordDeviceCreatedAccount({
+        deviceId: deviceCheck.deviceId,
+        userId: res.user.uid,
+        bypassForOwnerOrAdmin,
+        existingUids: deviceCheck.existingUids,
+      }).catch(() => {});
 
       let verificationEmailSent = false;
       try {
@@ -1989,7 +2073,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           await ensureEmailAvailableForUid(normalizedEmail, fbUser.uid);
         } catch (dupErr) {
-          await firebaseSignOut(auth).catch(() => {});
+          await deleteUser(fbUser).catch(() => firebaseSignOut(auth).catch(() => {}));
           throw dupErr;
         }
       }
@@ -2016,7 +2100,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await claimEmailLock(normalizedEmail, fbUser.uid).catch(() => {});
       }
       await claimUsernameLock(username, fbUser.uid).catch(() => {});
-      await setDoc(userDocRef, profile);
+      try {
+        await setDoc(userDocRef, profile);
+      } catch {
+        await new Promise((r) => setTimeout(r, 800));
+        await setDoc(userDocRef, profile);
+      }
       await recordDeviceCreatedAccount({
         deviceId: deviceCheck.deviceId,
         userId: fbUser.uid,
