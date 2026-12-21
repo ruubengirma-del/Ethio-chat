@@ -8,6 +8,41 @@ export interface WsMediaRelayCallbacks {
   onPeerAudioPacket?: (fromUserId: string) => void;
   onPeerVideoFrame?: (fromUserId: string, frameDataUrl: string | null) => void;
   onAutoplayBlocked?: () => void;
+  onAudioPlaying?: () => void;
+}
+
+// Persistent shared AudioContext so unlocking inside Call/Accept/Join gestures
+// carries over immediately to WsMediaRelay created asynchronously inside useEffect.
+let sharedRelayAudioCtx: AudioContext | null = null;
+
+function getOrCreateSharedRelayAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedRelayAudioCtx || sharedRelayAudioCtx.state === 'closed') {
+    sharedRelayAudioCtx = new Ctx();
+  }
+  return sharedRelayAudioCtx;
+}
+
+export function unlockSharedRelayAudio(): void {
+  const ctx = getOrCreateSharedRelayAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+  // Play a 1-sample silent buffer on user gesture so iOS Safari / Android WebView permanently unlock output
+  try {
+    const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = silent;
+    src.connect(ctx.destination);
+    src.start(0);
+  } catch {
+    // ignore
+  }
 }
 
 function encodeRelayPacket(pcm: Int16Array): ArrayBuffer {
@@ -68,15 +103,16 @@ export class WsMediaRelay {
   private destroyed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private audioCtx: AudioContext | null = null;
   private outputPresenceFilterNode: BiquadFilterNode | null = null;
   private outputGainNode: GainNode | null = null;
   private outputCompressorNode: DynamicsCompressorNode | null = null;
-  private outputGainMultiplier = 1;
+  private outputGainMultiplier = 1.35;
+  private boundCtxForOutput: AudioContext | null = null;
   private captureSource: MediaStreamAudioSourceNode | null = null;
   private captureProcessor: ScriptProcessorNode | null = null;
   private captureMuteGain: GainNode | null = null;
   private captureStream: MediaStream | null = null;
+  private detachUnlockListeners: (() => void) | null = null;
 
   private peerPlaybackNextTime = new Map<string, number>();
   private peerSuppressedIds = new Set<string>();
@@ -97,27 +133,54 @@ export class WsMediaRelay {
     this.roomId = roomId;
     this.userId = userId;
     this.callbacks = callbacks;
+    this.installUnlockListeners();
+    this.unlockAudio();
     this.connect();
   }
 
+  private installUnlockListeners(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onInteract = () => {
+      if (this.destroyed) return;
+      this.unlockAudio();
+    };
+    const onVisibility = () => {
+      if (this.destroyed || document.hidden) return;
+      this.unlockAudio();
+    };
+    window.addEventListener('pointerdown', onInteract, { passive: true, capture: true });
+    window.addEventListener('touchstart', onInteract, { passive: true, capture: true });
+    window.addEventListener('keydown', onInteract, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    this.detachUnlockListeners = () => {
+      window.removeEventListener('pointerdown', onInteract, true);
+      window.removeEventListener('touchstart', onInteract, true);
+      window.removeEventListener('keydown', onInteract, true);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }
+
   private getAudioContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return null;
-    if (!this.audioCtx || this.audioCtx.state === 'closed') {
-      this.audioCtx = new Ctx();
+    const ctx = getOrCreateSharedRelayAudioContext();
+    if (!ctx) return null;
+    if (this.boundCtxForOutput !== ctx) {
+      this.boundCtxForOutput = ctx;
       this.outputPresenceFilterNode = null;
       this.outputGainNode = null;
       this.outputCompressorNode = null;
     }
-    if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume().catch(() => {
-        this.callbacks.onAutoplayBlocked?.();
-      });
+    if (ctx.state === 'suspended') {
+      ctx.resume()
+        .then(() => {
+          if (ctx.state === 'running') {
+            this.callbacks.onAudioPlaying?.();
+          }
+        })
+        .catch(() => {
+          this.callbacks.onAutoplayBlocked?.();
+        });
     }
-    return this.audioCtx;
+    return ctx;
   }
 
   private getOutputDestination(ctx: AudioContext): AudioNode {
@@ -126,7 +189,7 @@ export class WsMediaRelay {
       presence.type = 'peaking';
       presence.frequency.value = 2200;
       presence.Q.value = 1.0;
-      presence.gain.value = this.outputGainMultiplier > 1.05 ? 3.5 : 0;
+      presence.gain.value = this.outputGainMultiplier > 1.2 ? 3.5 : 0;
 
       const gain = ctx.createGain();
       gain.gain.value = this.outputGainMultiplier;
@@ -150,24 +213,34 @@ export class WsMediaRelay {
   }
 
   public setOutputGain(multiplier: number): void {
-    const clamped = Math.max(0.5, Math.min(4, multiplier));
+    const clamped = Math.max(1, Math.min(4, multiplier));
     this.outputGainMultiplier = clamped;
-    if (this.audioCtx && this.outputGainNode) {
-      this.outputGainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.02);
+    const ctx = sharedRelayAudioCtx;
+    if (ctx && this.outputGainNode) {
+      this.outputGainNode.gain.setTargetAtTime(clamped, ctx.currentTime, 0.02);
     }
-    if (this.audioCtx && this.outputPresenceFilterNode) {
+    if (ctx && this.outputPresenceFilterNode) {
       this.outputPresenceFilterNode.gain.setTargetAtTime(
-        clamped > 1.05 ? 3.5 : 0,
-        this.audioCtx.currentTime,
+        clamped > 1.2 ? 3.5 : 0,
+        ctx.currentTime,
         0.02
       );
     }
   }
 
   public unlockAudio(): void {
-    const ctx = this.getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+    const ctx = getOrCreateSharedRelayAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume()
+        .then(() => {
+          if (ctx.state === 'running') {
+            this.callbacks.onAudioPlaying?.();
+          }
+        })
+        .catch(() => {});
+    } else if (ctx.state === 'running') {
+      this.callbacks.onAudioPlaying?.();
     }
   }
 
@@ -267,35 +340,41 @@ export class WsMediaRelay {
     if (!ctx) return;
 
     if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
       this.callbacks.onAutoplayBlocked?.();
       return;
     }
 
-    const pcmSlice = buffer.slice(payloadStart, payloadStart + sampleCount * 2);
-    const int16 = new Int16Array(pcmSlice);
-    const float32 = new Float32Array(sampleCount);
-    for (let i = 0; i < sampleCount; i++) {
-      float32[i] = int16[i] / 32768;
+    try {
+      const pcmSlice = buffer.slice(payloadStart, payloadStart + sampleCount * 2);
+      const int16 = new Int16Array(pcmSlice);
+      const float32 = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        float32[i] = int16[i] / 32768;
+      }
+
+      const audioBuffer = ctx.createBuffer(1, sampleCount, TARGET_AUDIO_SAMPLE_RATE);
+      audioBuffer.copyToChannel(float32, 0);
+
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(this.getOutputDestination(ctx));
+
+      const now = ctx.currentTime;
+      let scheduledAt = this.peerPlaybackNextTime.get(fromUserId) ?? now + 0.04;
+      // Catch up smoothly if jitter buffer drifted far behind or ahead
+      if (scheduledAt < now) {
+        scheduledAt = now + 0.03;
+      } else if (scheduledAt > now + 0.4) {
+        scheduledAt = now + 0.05;
+      }
+
+      source.start(scheduledAt);
+      this.peerPlaybackNextTime.set(fromUserId, scheduledAt + audioBuffer.duration);
+      this.callbacks.onAudioPlaying?.();
+    } catch {
+      // ignore transient decode/playback glitch
     }
-
-    const audioBuffer = ctx.createBuffer(1, sampleCount, TARGET_AUDIO_SAMPLE_RATE);
-    audioBuffer.copyToChannel(float32, 0);
-
-    const source = ctx.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(this.getOutputDestination(ctx));
-
-    const now = ctx.currentTime;
-    let scheduledAt = this.peerPlaybackNextTime.get(fromUserId) ?? now + 0.05;
-    // Catch up smoothly if jitter buffer drifted far behind or ahead
-    if (scheduledAt < now) {
-      scheduledAt = now + 0.04;
-    } else if (scheduledAt > now + 0.45) {
-      scheduledAt = now + 0.06;
-    }
-
-    source.start(scheduledAt);
-    this.peerPlaybackNextTime.set(fromUserId, scheduledAt + audioBuffer.duration);
   }
 
   /**
@@ -466,6 +545,8 @@ export class WsMediaRelay {
 
   public destroy(): void {
     this.destroyed = true;
+    this.detachUnlockListeners?.();
+    this.detachUnlockListeners = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -479,15 +560,22 @@ export class WsMediaRelay {
     this.teardownVideoCapture();
 
     try {
+      this.outputPresenceFilterNode?.disconnect();
+      this.outputGainNode?.disconnect();
+      this.outputCompressorNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    this.outputPresenceFilterNode = null;
+    this.outputGainNode = null;
+    this.outputCompressorNode = null;
+    this.boundCtxForOutput = null;
+
+    try {
       this.ws?.close();
     } catch {
       // ignore
     }
     this.ws = null;
-
-    if (this.audioCtx && this.audioCtx.state !== 'closed') {
-      this.audioCtx.close().catch(() => {});
-    }
-    this.audioCtx = null;
   }
 }

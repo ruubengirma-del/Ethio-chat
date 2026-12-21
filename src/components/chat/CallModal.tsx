@@ -38,7 +38,7 @@ import {
   stopCallSounds,
   unlockCallAudio,
 } from '../../lib/callSounds';
-import { WsMediaRelay } from '../../lib/wsMediaRelay';
+import { WsMediaRelay, unlockSharedRelayAudio } from '../../lib/wsMediaRelay';
 import {
   createStreamSpeakerBoostHandle,
   getStoredCallSpeakerBoost,
@@ -102,6 +102,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
   const [relayConnected, setRelayConnected] = useState(false);
   const [relayAudioReceiving, setRelayAudioReceiving] = useState(false);
   const [p2pAudioLive, setP2pAudioLive] = useState(false);
+  const [p2pAudioPlaying, setP2pAudioPlaying] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [iceConnected, setIceConnected] = useState(false);
   const [allowRelayFallback, setAllowRelayFallback] = useState(false);
@@ -139,7 +140,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
 
   useEffect(() => {
     speakerBoostRef.current = speakerBoost;
-    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1);
+    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1.35);
     speakerBoostHandleRef.current.update(
       remoteAudioStreamRef.current,
       remoteAudioRef.current,
@@ -198,13 +199,18 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
         );
         remoteAudioRef.current
           .play()
-          .then(() => setAudioBlocked(false))
+          .then(() => {
+            setAudioBlocked(false);
+            setP2pAudioPlaying(audioTracks.some((t) => !t.muted));
+          })
           .catch((err) => {
+            setP2pAudioPlaying(false);
             if (err && err.name === 'NotAllowedError') {
               setAudioBlocked(true);
             }
           });
       } else {
+        setP2pAudioPlaying(false);
         remoteAudioStreamRef.current = null;
         speakerBoostHandleRef.current.update(null, remoteAudioRef.current, false);
         remoteAudioRef.current.srcObject = null;
@@ -243,8 +249,14 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     [syncRemoteMediaElements]
   );
 
+  // Re-attach remote audio & video streams whenever minimize/expand swaps DOM branches
+  useEffect(() => {
+    syncRemoteMediaElements();
+  }, [isMinimized, syncRemoteMediaElements]);
+
   const unlockAudioPlayback = useCallback(() => {
     unlockCallAudio();
+    unlockSharedRelayAudio();
     speakerBoostHandleRef.current.unlock();
     relayRef.current?.unlockAudio();
     setAudioBlocked(false);
@@ -257,7 +269,13 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
       );
       remoteAudioRef.current
         .play()
-        .then(() => setAudioBlocked(false))
+        .then(() => {
+          setAudioBlocked(false);
+          const hasLive = Array.from(remoteTracksRef.current.values()).some(
+            (t) => t.kind === 'audio' && t.readyState === 'live' && !t.muted
+          );
+          setP2pAudioPlaying(hasLive);
+        })
         .catch(() => {});
     }
     if (remoteVideoRef.current && remoteVideoRef.current.srcObject) {
@@ -267,6 +285,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
 
   const handleToggleSpeakerBoost = useCallback(() => {
     const next = !speakerBoostRef.current;
+    unlockSharedRelayAudio();
     speakerBoostHandleRef.current.unlock();
     relayRef.current?.unlockAudio();
     setSpeakerBoost(next);
@@ -476,6 +495,7 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     setAllowRelayFallback(false);
     setRemoteVideoDecoded(false);
     setP2pAudioLive(false);
+    setP2pAudioPlaying(false);
 
     try {
       unsubCandidatesRef.current?.();
@@ -647,8 +667,9 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
       onPeerAudioPacket: () => setRelayAudioReceiving(true),
       onPeerVideoFrame: (_fromId, frame) => setRemoteRelayFrame(frame),
       onAutoplayBlocked: () => setAudioBlocked(true),
+      onAudioPlaying: () => setAudioBlocked(false),
     });
-    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1);
+    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1.35);
     relayRef.current = relay;
 
     return () => {
@@ -664,17 +685,18 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     };
   }, [callId, liveCall?.status, currentUserId]);
 
-  // Keep WS relay synced with local mic/camera tracks and avoid double audio when WebRTC P2P is healthy
+  // Keep WS relay synced with local mic/camera tracks immediately (zero 1.8s silence gap);
+  // only suppress/pause relay audio once direct WebRTC P2P audio is genuinely playing.
   useEffect(() => {
     const relay = relayRef.current;
     if (!relay) return;
 
-    const p2pAudioHealthy = iceConnected && p2pAudioLive;
+    const p2pAudioHealthy = iceConnected && p2pAudioLive && p2pAudioPlaying && !audioBlocked;
     const p2pVideoHealthy = iceConnected && hasRemoteVideo && remoteVideoDecoded;
 
     relay.setSuppressedAudioPeers(p2pAudioHealthy && peerUserId ? [peerUserId] : []);
     relay.setUpstreamPaused({
-      audioPaused: !allowRelayFallback && !p2pAudioHealthy ? true : p2pAudioHealthy,
+      audioPaused: p2pAudioHealthy,
       videoPaused: !allowRelayFallback && !p2pVideoHealthy ? true : p2pVideoHealthy,
     });
     relay.updateMedia(localStreamState, {
@@ -688,6 +710,8 @@ export const CallModal: React.FC<CallModalProps> = ({ call, currentUserId, onClo
     isVideo,
     iceConnected,
     p2pAudioLive,
+    p2pAudioPlaying,
+    audioBlocked,
     hasRemoteVideo,
     remoteVideoDecoded,
     allowRelayFallback,

@@ -1,3 +1,5 @@
+import { unlockSharedRelayAudio } from './wsMediaRelay';
+
 export interface MediaAcquireResult {
   stream: MediaStream | null;
   audioGranted: boolean;
@@ -82,7 +84,9 @@ export async function acquireMediaWithFallback(opts: {
   // 1. Primary attempt with requested facingMode
   if (wantAudio || wantVideo) {
     const primaryConstraints: MediaStreamConstraints = {
-      audio: wantAudio ? { echoCancellation: true, noiseSuppression: true } : false,
+      audio: wantAudio
+        ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        : false,
       video: wantVideo ? { facingMode: { ideal: facingMode } } : false,
     };
 
@@ -293,6 +297,7 @@ export function primeMediaStream(
   key: string,
   opts: { wantAudio: boolean; wantVideo: boolean; facingMode?: 'user' | 'environment' }
 ): void {
+  unlockSharedRelayAudio();
   // Clean up any stale unconsumed primed stream for this key
   const existing = primedEntries.get(key);
   if (existing) {

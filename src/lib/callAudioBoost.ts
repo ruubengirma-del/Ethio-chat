@@ -55,6 +55,9 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
   let presenceFilterNode: BiquadFilterNode | null = null;
   let gainNode: GainNode | null = null;
   let compressorNode: DynamicsCompressorNode | null = null;
+  let analyserNode: AnalyserNode | null = null;
+  let probeTimer: ReturnType<typeof setInterval> | null = null;
+  let boostVerifiedLive = false;
   let boundCtx: AudioContext | null = null;
   let boundStateChange: (() => void) | null = null;
   let currentAudioEl: HTMLAudioElement | null = null;
@@ -62,17 +65,30 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
   let activeTrackIdsKey = '';
   let activeBoosted = false;
 
+  const isIOSLike =
+    typeof navigator !== 'undefined' &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
   const syncElementMute = () => {
     const el = currentAudioEl;
     if (!el) return;
-    if (activeBoosted && boundCtx && boundCtx.state === 'running') {
-      // Mute raw <audio> only while boosted Web Audio graph is actively running
-      // so the browser keeps decoding WebRTC without doubling or silencing audio.
+    // Never mute the native <audio> element on iOS/WebKit (it breaks WebRTC decoding)
+    // or before our AnalyserNode confirms Web Audio is actually emitting non-zero samples.
+    if (!isIOSLike && activeBoosted && boostVerifiedLive && boundCtx && boundCtx.state === 'running') {
       el.muted = true;
     } else {
       el.muted = false;
       el.volume = 1;
     }
+  };
+
+  const stopProbe = () => {
+    if (probeTimer) {
+      clearInterval(probeTimer);
+      probeTimer = null;
+    }
+    boostVerifiedLive = false;
   };
 
   const detachStateListener = () => {
@@ -86,6 +102,7 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
   };
 
   const disconnectPipeline = () => {
+    stopProbe();
     detachStateListener();
     try {
       sourceNode?.disconnect();
@@ -99,10 +116,14 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
     try {
       compressorNode?.disconnect();
     } catch {}
+    try {
+      analyserNode?.disconnect();
+    } catch {}
     sourceNode = null;
     presenceFilterNode = null;
     gainNode = null;
     compressorNode = null;
+    analyserNode = null;
     activeStreamId = '';
     activeTrackIdsKey = '';
     activeBoosted = false;
@@ -139,6 +160,30 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
     }
   };
 
+  const startEnergyProbe = (analyser: AnalyserNode) => {
+    stopProbe();
+    const data = new Uint8Array(analyser.fftSize);
+    probeTimer = setInterval(() => {
+      if (!activeBoosted || !boundCtx || boundCtx.state !== 'running') {
+        if (boostVerifiedLive) {
+          boostVerifiedLive = false;
+          syncElementMute();
+        }
+        return;
+      }
+      analyser.getByteTimeDomainData(data);
+      let maxDev = 0;
+      for (let i = 0; i < data.length; i++) {
+        const dev = Math.abs(data[i] - 128);
+        if (dev > maxDev) maxDev = dev;
+      }
+      if (maxDev > 2 && !boostVerifiedLive) {
+        boostVerifiedLive = true;
+        syncElementMute();
+      }
+    }, 180);
+  };
+
   const applyToElement = (
     stream: MediaStream | null,
     audioEl: HTMLAudioElement | null,
@@ -155,7 +200,7 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
       return;
     }
 
-    if (!enabled) {
+    if (!enabled || isIOSLike) {
       disconnectPipeline();
       if (audioEl) {
         audioEl.muted = false;
@@ -220,15 +265,20 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
       compressor.attack.value = 0.002;
       compressor.release.value = 0.12;
 
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+
       src.connect(presence);
       presence.connect(gain);
       gain.connect(compressor);
-      compressor.connect(ctx.destination);
+      compressor.connect(analyser);
+      analyser.connect(ctx.destination);
 
       sourceNode = src;
       presenceFilterNode = presence;
       gainNode = gain;
       compressorNode = compressor;
+      analyserNode = analyser;
       activeStreamId = stream.id;
       activeTrackIdsKey = trackIdsKey;
       activeBoosted = true;
@@ -236,6 +286,7 @@ export function createStreamSpeakerBoostHandle(): StreamSpeakerBoostHandle {
       attachStateListener(ctx);
       syncElementMute();
       ensureContextRunning(ctx);
+      startEnergyProbe(analyser);
     } catch {
       disconnectPipeline();
       if (audioEl) {

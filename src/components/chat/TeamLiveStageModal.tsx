@@ -57,7 +57,7 @@ import {
   consumePrimedStream,
 } from '../../lib/mediaPermissions';
 import { DEFAULT_RTC_CONFIG, getRtcConfiguration } from '../../lib/rtcConfig';
-import { WsMediaRelay } from '../../lib/wsMediaRelay';
+import { WsMediaRelay, unlockSharedRelayAudio } from '../../lib/wsMediaRelay';
 import {
   createStreamSpeakerBoostHandle,
   getStoredCallSpeakerBoost,
@@ -278,9 +278,20 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   const [audioUnlockTick, setAudioUnlockTick] = useState(0);
   const [remoteRelayFrames, setRemoteRelayFrames] = useState<Record<string, string>>({});
   const [p2pConnectedPeerIds, setP2pConnectedPeerIds] = useState<Set<string>>(new Set());
+  const [p2pAudioPlayingPeerIds, setP2pAudioPlayingPeerIds] = useState<Set<string>>(new Set());
+  const [relayConnected, setRelayConnected] = useState(false);
   const [allowRelayFallback, setAllowRelayFallback] = useState(false);
   const handleAutoplayBlocked = useCallback(() => setAudioBlocked(true), []);
   const handleAudioPlaying = useCallback(() => setAudioBlocked(false), []);
+  const handlePeerAudioPlaying = useCallback((peerId: string) => {
+    setAudioBlocked(false);
+    setP2pAudioPlayingPeerIds((prev) => {
+      if (prev.has(peerId)) return prev;
+      const next = new Set(prev);
+      next.add(peerId);
+      return next;
+    });
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const relayRef = useRef<WsMediaRelay | null>(null);
@@ -309,6 +320,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
     }, 1800);
 
     const relay = new WsMediaRelay(`team_${team.teamId}`, currentUser.userId, {
+      onRelayConnectedChange: (connected) => setRelayConnected(connected),
       onPeerVideoFrame: (fromUserId, frame) => {
         setRemoteRelayFrames((prev) => {
           if (!frame) {
@@ -321,8 +333,9 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
         });
       },
       onAutoplayBlocked: () => setAudioBlocked(true),
+      onAudioPlaying: () => setAudioBlocked(false),
     });
-    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1);
+    relay.setOutputGain(speakerBoostRef.current ? SPEAKER_BOOST_GAIN : 1.35);
     relayRef.current = relay;
 
     return () => {
@@ -331,6 +344,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
       if (relayRef.current === relay) {
         relayRef.current = null;
       }
+      setRelayConnected(false);
       setRemoteRelayFrames({});
       setAllowRelayFallback(false);
     };
@@ -338,7 +352,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
 
   useEffect(() => {
     speakerBoostRef.current = speakerBoost;
-    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1);
+    relayRef.current?.setOutputGain(speakerBoost ? SPEAKER_BOOST_GAIN : 1.35);
   }, [speakerBoost]);
 
   useEffect(() => {
@@ -752,6 +766,8 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   // Toggle Mic Mute (and acquire mic inside user gesture if previously denied)
   const handleToggleMic = async () => {
     if (mySeat === null) return;
+    unlockSharedRelayAudio();
+    relayRef.current?.unlockAudio();
     setAudioUnlockTick((c) => c + 1);
     const existingAudio = localStreamRef.current?.getAudioTracks() || [];
     if (existingAudio.length === 0) {
@@ -1083,6 +1099,12 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
             }
             pendingIceMapRef.current.delete(leftId);
             remoteTrackMapRef.current.delete(leftId);
+            setP2pAudioPlayingPeerIds((prev) => {
+              if (!prev.has(leftId)) return prev;
+              const next = new Set(prev);
+              next.delete(leftId);
+              return next;
+            });
             setRemoteStreams((prev) => {
               const copy = { ...prev };
               delete copy[leftId];
@@ -1421,16 +1443,20 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
     [seats, currentUser.userId]
   );
 
-  // Keep WS Media Relay synchronized with seated mic/camera tracks and suppress P2P-healthy peers to prevent double audio
+  // Keep WS Media Relay synchronized with seated mic/camera tracks immediately (zero 1.8s silence gap);
+  // only suppress a peer's relay audio once their WebRTC P2P audio is genuinely playing.
   useEffect(() => {
     const relay = relayRef.current;
     if (!relay) return;
 
     const p2pHealthyAudioPeers: string[] = [];
-    for (const peerId of p2pConnectedPeerIds) {
-      const stream = remoteStreams[peerId];
-      if (stream && stream.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)) {
-        p2pHealthyAudioPeers.push(peerId);
+    if (!audioBlocked) {
+      for (const peerId of p2pConnectedPeerIds) {
+        if (!p2pAudioPlayingPeerIds.has(peerId)) continue;
+        const stream = remoteStreams[peerId];
+        if (stream && stream.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)) {
+          p2pHealthyAudioPeers.push(peerId);
+        }
       }
     }
     relay.setSuppressedAudioPeers(p2pHealthyAudioPeers);
@@ -1447,7 +1473,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
       });
 
     relay.setUpstreamPaused({
-      audioPaused: !allowRelayFallback || allPeersP2PHealthy,
+      audioPaused: allPeersP2PHealthy,
       videoPaused: !allowRelayFallback || p2pVideoHealthy,
     });
 
@@ -1462,9 +1488,12 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
     micMuted,
     cameraOn,
     p2pConnectedPeerIds,
+    p2pAudioPlayingPeerIds,
+    audioBlocked,
     remoteStreams,
     peersInRoom,
     allowRelayFallback,
+    relayConnected,
     currentUser.userId,
   ]);
 
@@ -1479,6 +1508,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
   }, [liveViewerIds, peersInRoom, currentUser.userId]);
 
   const handleUnlockAllStageAudio = () => {
+    unlockSharedRelayAudio();
     setAudioBlocked(false);
     setAudioUnlockTick((c) => c + 1);
     relayRef.current?.unlockAudio();
@@ -1537,7 +1567,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
               unlockTick={audioUnlockTick}
               speakerBoost={speakerBoost}
               onAutoplayBlocked={handleAutoplayBlocked}
-              onAudioPlaying={handleAudioPlaying}
+              onAudioPlaying={() => handlePeerAudioPlaying(uid)}
             />
           ) : null
         )}
@@ -1619,7 +1649,7 @@ export const TeamLiveStageModal: React.FC<TeamLiveStageModalProps> = ({
             unlockTick={audioUnlockTick}
             speakerBoost={speakerBoost}
             onAutoplayBlocked={handleAutoplayBlocked}
-            onAudioPlaying={handleAudioPlaying}
+            onAudioPlaying={() => handlePeerAudioPlaying(uid)}
           />
         ) : null
       )}
