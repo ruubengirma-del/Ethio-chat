@@ -67,7 +67,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({ post, isOpen, onClose 
     setErrorMsg(null);
     setIsCompressing(true);
     try {
-      const res = await compressImage(file, 960, 960, 0.72);
+      const res = await compressImage(file, 960, 960, 0.72, { uploadToCloud: false });
       setPhotoEvidenceUrl(res.dataUrl);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to compress evidence photo');

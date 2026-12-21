@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { doc, setDoc, writeBatch } from 'firebase/firestore';
-import { compressImage, processPostVideoFile } from '../../lib/mediaCompression';
+import { compressImage, deriveCloudinaryThumbUrl, processPostVideoFile } from '../../lib/mediaCompression';
 import {
   dispatchMentionNotifications,
   emitPostCreated,
@@ -115,14 +115,15 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       for (let i = 0; i < toProcess.length; i++) {
         setCompressProgress({ current: i + 1, total: toProcess.length });
         const file = toProcess[i];
-        const full = await compressImage(file, 1080, 1080, 0.72);
-        const thumb = await compressImage(file, 320, 320, 0.56);
+        const full = await compressImage(file, 1080, 1080, 0.72, { scope: 'post' });
+        const cloudThumb = deriveCloudinaryThumbUrl(full.dataUrl, 320, 320);
+        const thumbUrl = cloudThumb || (await compressImage(file, 320, 320, 0.56, { uploadToCloud: false })).dataUrl;
         totalOrig += full.originalSize;
         totalComp += full.sizeBytes;
         processed.push({
           id: `ph_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
           dataUrl: full.dataUrl,
-          thumbUrl: thumb.dataUrl,
+          thumbUrl,
           origSize: full.originalSize,
           compSize: full.sizeBytes,
         });

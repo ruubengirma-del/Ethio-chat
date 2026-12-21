@@ -1190,6 +1190,166 @@ app.delete('/api/media/stream/:fileId', async (req, res) => {
   res.json({ ok: true });
 });
 
+// External Cloud Media Storage (Cloudinary — keeps API secret strictly on the server)
+const CLOUDINARY_ALLOWED_SCOPES = new Set([
+  'avatar',
+  'cover',
+  'post',
+  'story',
+  'comment',
+  'chat',
+  'team',
+  'group',
+  'wallpaper',
+  'evidence',
+  'profile_video',
+  'media',
+]);
+
+function getCloudinaryConfig(): { cloudName: string; apiKey: string; apiSecret: string } | null {
+  const cloudName = readConfigValue('CLOUDINARY_CLOUD_NAME');
+  const apiKey = readConfigValue('CLOUDINARY_API_KEY');
+  const apiSecret = readConfigValue('CLOUDINARY_API_SECRET');
+  if (!cloudName || !apiKey || !apiSecret) return null;
+  return { cloudName, apiKey, apiSecret };
+}
+
+function signCloudinaryParams(params: Record<string, string | number>, apiSecret: string): string {
+  const sorted = Object.keys(params)
+    .filter((k) => params[k] !== undefined && params[k] !== '')
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('&');
+  return crypto.createHash('sha1').update(`${sorted}${apiSecret}`).digest('hex');
+}
+
+function extractCloudinaryPublicIdFromUrl(rawUrl: string): {
+  resourceType: 'image' | 'video';
+  publicId: string;
+} | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') return null;
+    const match = parsed.pathname.match(/\/(image|video)\/upload\/(?:v\d+\/)?(ethio_chat\/[a-zA-Z0-9_\/-]+)(?:\.[a-zA-Z0-9]+)?$/);
+    if (!match) return null;
+    return {
+      resourceType: match[1] as 'image' | 'video',
+      publicId: match[2],
+    };
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/media/cloud-status', (_req, res) => {
+  const cfg = getCloudinaryConfig();
+  res.json({
+    configured: Boolean(cfg),
+    provider: cfg ? 'cloudinary' : null,
+  });
+});
+
+app.post('/api/media/cloud-sign', async (req, res) => {
+  const cfg = getCloudinaryConfig();
+  if (!cfg) {
+    res.status(503).json({
+      configured: false,
+      error: 'Cloud media storage is not configured yet.',
+    });
+    return;
+  }
+
+  const caller = await verifySubscriptionCaller(req);
+  if (!caller.ok) {
+    res.status(caller.status).json({ error: caller.error });
+    return;
+  }
+
+  const rawScope = String(req.body?.scope || 'media').trim().toLowerCase();
+  const scope = CLOUDINARY_ALLOWED_SCOPES.has(rawScope) ? rawScope : 'media';
+  const rawType = String(req.body?.resourceType || 'image').trim().toLowerCase();
+  const resourceType: 'image' | 'video' = rawType === 'video' ? 'video' : 'image';
+  const safeUid = caller.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'user';
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = `ethio_chat/${scope}`;
+  const publicId = `${safeUid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+
+  const signature = signCloudinaryParams(
+    { folder, public_id: publicId, timestamp },
+    cfg.apiSecret
+  );
+
+  res.json({
+    ok: true,
+    cloudName: cfg.cloudName,
+    apiKey: cfg.apiKey,
+    timestamp,
+    folder,
+    publicId,
+    resourceType,
+    signature,
+  });
+});
+
+app.post('/api/media/cloud-delete', async (req, res) => {
+  const cfg = getCloudinaryConfig();
+  if (!cfg) {
+    res.json({ ok: true, skipped: true });
+    return;
+  }
+
+  const caller = await verifySubscriptionCaller(req);
+  if (!caller.ok) {
+    res.status(caller.status).json({ error: caller.error });
+    return;
+  }
+
+  const rawUrl = String(req.body?.url || '').trim();
+  const parsed = extractCloudinaryPublicIdFromUrl(rawUrl);
+  if (!parsed) {
+    res.status(400).json({ error: 'Invalid cloud media URL.' });
+    return;
+  }
+
+  const safeUid = caller.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  const leaf = parsed.publicId.split('/').pop() || '';
+  const isAssetOwner = Boolean(safeUid && leaf.startsWith(`${safeUid}_`));
+  const isPrivileged = caller.role === 'owner' || caller.role === 'admin';
+  if (!isAssetOwner && !isPrivileged) {
+    res.status(403).json({ error: 'Not authorized to delete this media asset.' });
+    return;
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = signCloudinaryParams(
+    { public_id: parsed.publicId, timestamp },
+    cfg.apiSecret
+  );
+
+  try {
+    const body = new URLSearchParams({
+      public_id: parsed.publicId,
+      api_key: cfg.apiKey,
+      timestamp: String(timestamp),
+      signature,
+    });
+    const resp = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/${parsed.resourceType}/destroy`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      }
+    );
+    const data = await resp.json().catch(() => ({}));
+    res.json({ ok: resp.ok, result: data?.result || 'unknown' });
+  } catch (err) {
+    console.warn('Cloudinary destroy error:', err instanceof Error ? err.message : err);
+    res.status(502).json({ error: 'Could not delete cloud media asset.' });
+  }
+});
+
 // 1. Forgot Password Step 1: Send 6-digit verification code to email
 app.post('/api/auth/send-reset-code', async (req, res) => {
   const rawEmail = String(req.body?.email || '').trim().toLowerCase();

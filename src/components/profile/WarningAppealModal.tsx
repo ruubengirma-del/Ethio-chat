@@ -53,7 +53,7 @@ export const WarningAppealModal: React.FC<WarningAppealModalProps> = ({ isOpen, 
     if (!file) return;
     setIsCompressing(true);
     try {
-      const res = await compressImage(file, 960, 960, 0.72);
+      const res = await compressImage(file, 960, 960, 0.72, { uploadToCloud: false });
       setPhotoEvidenceUrl(res.dataUrl);
     } catch (err: any) {
       setErrMsg(err?.message || 'Could not compress photo');

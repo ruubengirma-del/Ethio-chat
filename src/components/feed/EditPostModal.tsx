@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import {
   compressImage,
+  deriveCloudinaryThumbUrl,
   processPostVideoFile,
   deletePersistedVideoMedia,
 } from '../../lib/mediaCompression';
@@ -159,12 +160,13 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
       const added: EditablePhoto[] = [];
       for (let i = 0; i < toProcess.length; i++) {
         const f = toProcess[i];
-        const full = await compressImage(f, 1080, 1080, 0.72);
-        const thumb = await compressImage(f, 340, 340, 0.56);
+        const full = await compressImage(f, 1080, 1080, 0.72, { scope: 'post' });
+        const cloudThumb = deriveCloudinaryThumbUrl(full.dataUrl, 340, 340);
+        const thumbUrl = cloudThumb || (await compressImage(f, 340, 340, 0.56, { uploadToCloud: false })).dataUrl;
         added.push({
           photoId: `ph_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
           mediaUrl: full.dataUrl,
-          thumbUrl: thumb.dataUrl,
+          thumbUrl,
           likesCount: 0,
           commentsCount: 0,
           createdAt: new Date().toISOString(),

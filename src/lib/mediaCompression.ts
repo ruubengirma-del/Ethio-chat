@@ -5,15 +5,167 @@
 import { Bytes, doc, getDoc, setDoc, writeBatch, deleteDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
 
+export type CloudMediaScope =
+  | 'avatar'
+  | 'cover'
+  | 'post'
+  | 'story'
+  | 'comment'
+  | 'chat'
+  | 'team'
+  | 'group'
+  | 'wallpaper'
+  | 'evidence'
+  | 'profile_video'
+  | 'media';
+
+const CLOUDINARY_FREE_MAX_VIDEO_BYTES = 95 * 1024 * 1024; // 95 MB (safely under Cloudinary free 100 MB video cap)
+
+let cloudStatusCache: { configured: boolean; checkedAt: number } | null = null;
+
+async function isCloudMediaConfigured(): Promise<boolean> {
+  const now = Date.now();
+  if (cloudStatusCache) {
+    const ttl = cloudStatusCache.configured ? 5 * 60 * 1000 : 60 * 1000;
+    if (now - cloudStatusCache.checkedAt < ttl) {
+      return cloudStatusCache.configured;
+    }
+  }
+  try {
+    const resp = await fetch('/api/media/cloud-status');
+    const data = await resp.json().catch(() => ({}));
+    const configured = Boolean(resp.ok && data?.configured);
+    cloudStatusCache = { configured, checkedAt: now };
+    return configured;
+  } catch {
+    return false;
+  }
+}
+
+export function deriveCloudinaryThumbUrl(url: string, width = 320, height = 320): string | null {
+  if (!url || typeof url !== 'string') return null;
+  if (!url.startsWith('https://res.cloudinary.com/') || !url.includes('/image/upload/')) {
+    return null;
+  }
+  const transform = `c_limit,w_${width},h_${height},q_auto,f_auto`;
+  return url.replace('/image/upload/', `/image/upload/${transform}/`);
+}
+
+async function getCloudUploadSignature(
+  scope: CloudMediaScope,
+  resourceType: 'image' | 'video'
+): Promise<{
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  folder: string;
+  publicId: string;
+  resourceType: 'image' | 'video';
+  signature: string;
+} | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  const idToken = await user.getIdToken().catch(() => '');
+  if (!idToken) return null;
+
+  const resp = await fetch('/api/media/cloud-sign', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ scope, resourceType }),
+  });
+  if (!resp.ok) {
+    if (resp.status === 503) {
+      cloudStatusCache = { configured: false, checkedAt: Date.now() };
+    }
+    return null;
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!data?.ok || !data?.cloudName || !data?.signature || !data?.apiKey) return null;
+  return data;
+}
+
+function uploadFileToCloudinaryWithProgress(params: {
+  file: Blob | File;
+  fileName: string;
+  sign: {
+    cloudName: string;
+    apiKey: string;
+    timestamp: number;
+    folder: string;
+    publicId: string;
+    resourceType: 'image' | 'video';
+    signature: string;
+  };
+  onProgress?: (percent: number) => void;
+}): Promise<{ secureUrl: string; bytes: number; format?: string }> {
+  const { file, fileName, sign, onProgress } = params;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(sign.cloudName)}/${sign.resourceType}/upload`;
+    xhr.open('POST', endpoint, true);
+
+    if (onProgress) {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 99)));
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || '{}') as {
+          secure_url?: string;
+          bytes?: number;
+          format?: string;
+          error?: { message?: string };
+        };
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.secure_url) {
+          resolve({
+            secureUrl: parsed.secure_url,
+            bytes: Number(parsed.bytes || file.size || 0),
+            format: parsed.format,
+          });
+          return;
+        }
+        reject(new Error(parsed?.error?.message || 'Cloud media upload failed.'));
+      } catch {
+        reject(new Error('Cloud media upload returned an invalid response.'));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error while uploading to cloud storage.'));
+    xhr.onabort = () => reject(new Error('Cloud media upload cancelled.'));
+
+    const formData = new FormData();
+    formData.append('file', file, fileName);
+    formData.append('api_key', sign.apiKey);
+    formData.append('timestamp', String(sign.timestamp));
+    formData.append('folder', sign.folder);
+    formData.append('public_id', sign.publicId);
+    formData.append('signature', sign.signature);
+    xhr.send(formData);
+  });
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const resp = await fetch(dataUrl);
+  return resp.blob();
+}
+
 export async function compressImage(
   file: File | Blob, 
   maxWidth: number = 1080, 
   maxHeight: number = 1080, 
-  quality: number = 0.78
+  quality: number = 0.78,
+  options?: { uploadToCloud?: boolean; scope?: CloudMediaScope }
 ): Promise<{ dataUrl: string; sizeBytes: number; originalSize: number }> {
   const originalSize = file.size;
 
-  return new Promise((resolve, reject) => {
+  const compressed = await new Promise<{ dataUrl: string; sizeBytes: number; originalSize: number }>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const img = new Image();
@@ -41,7 +193,7 @@ export async function compressImage(
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Convert to WebP if supported or JPEG fallback
+        // Convert to JPEG
         const format = 'image/jpeg';
         const dataUrl = canvas.toDataURL(format, quality);
         const approxSize = Math.round((dataUrl.length * 3) / 4);
@@ -52,12 +204,41 @@ export async function compressImage(
           originalSize
         });
       };
-      img.onerror = (err) => reject(new Error('Failed to load image for compression'));
+      img.onerror = () => reject(new Error('Failed to load image for compression'));
       img.src = event.target?.result as string;
     };
-    reader.onerror = (err) => reject(new Error('Failed to read image file'));
+    reader.onerror = () => reject(new Error('Failed to read image file'));
     reader.readAsDataURL(file);
   });
+
+  if (options?.uploadToCloud === false) {
+    return compressed;
+  }
+
+  // Upload compressed image directly to Cloudinary when configured so Firestore stores only a tiny URL
+  try {
+    const configured = await isCloudMediaConfigured();
+    if (configured && auth.currentUser) {
+      const sign = await getCloudUploadSignature(options?.scope || 'media', 'image');
+      if (sign) {
+        const blob = await dataUrlToBlob(compressed.dataUrl);
+        const uploaded = await uploadFileToCloudinaryWithProgress({
+          file: blob,
+          fileName: 'photo.jpg',
+          sign,
+        });
+        return {
+          dataUrl: uploaded.secureUrl,
+          sizeBytes: uploaded.bytes || compressed.sizeBytes,
+          originalSize,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Cloud image upload fallback to inline data URL:', err);
+  }
+
+  return compressed;
 }
 
 /**
@@ -227,6 +408,27 @@ async function persistVideoChunksToFirestore(params: {
 
 export async function deletePersistedVideoMedia(mediaUrl?: string): Promise<void> {
   if (!mediaUrl || typeof mediaUrl !== 'string') return;
+
+  // Delete external Cloudinary asset if configured and owned by caller
+  if (mediaUrl.startsWith('https://res.cloudinary.com/')) {
+    try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+      if (idToken) {
+        await fetch('/api/media/cloud-delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ url: mediaUrl }),
+        }).catch(() => {});
+      }
+    } catch {
+      // ignore cloud cleanup error
+    }
+    return;
+  }
+
   const match = mediaUrl.match(/\/api\/media\/stream\/([a-zA-Z0-9_.-]+)/);
   if (!match) return;
   const fileId = match[1];
@@ -264,6 +466,32 @@ export async function uploadVideoInChunks(
   onProgress?: (percent: number) => void,
   options?: { fastMode?: boolean }
 ): Promise<{ url: string; sizeBytes: number; mimeType: string }> {
+  // Upload directly to Cloudinary when configured (zero Firestore video chunks written!)
+  if (file.size <= CLOUDINARY_FREE_MAX_VIDEO_BYTES) {
+    try {
+      const configured = await isCloudMediaConfigured();
+      if (configured && auth.currentUser) {
+        const sign = await getCloudUploadSignature(scope, 'video');
+        if (sign) {
+          const uploaded = await uploadFileToCloudinaryWithProgress({
+            file,
+            fileName: file.name || 'video.mp4',
+            sign,
+            onProgress,
+          });
+          if (onProgress) onProgress(100);
+          return {
+            url: uploaded.secureUrl,
+            sizeBytes: uploaded.bytes || file.size,
+            mimeType: file.type || 'video/mp4',
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('Cloud video upload fallback to server/Firestore:', err);
+    }
+  }
+
   const fastMode = Boolean(options?.fastMode);
   const initResp = await fetch('/api/media/upload-init', {
     method: 'POST',

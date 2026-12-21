@@ -216,7 +216,7 @@ export const RubGPTModal: React.FC<RubGPTModalProps> = ({ isOpen, onClose }) => 
     if (!file) return;
     setAttachingImage(true);
     try {
-      const compressed = await compressImage(file, 1024, 1024, 0.8);
+      const compressed = await compressImage(file, 1024, 1024, 0.8, { uploadToCloud: false });
       setSelectedImageUrl(compressed.dataUrl);
     } catch (err) {
       console.error('Failed to process image for RubGPT:', err);
