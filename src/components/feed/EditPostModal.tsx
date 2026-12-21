@@ -77,6 +77,7 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
 
   const [isLoadingPhotos, setIsLoadingPhotos] = useState(false);
   const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
+  const [videoStage, setVideoStage] = useState<'compressing' | 'uploading' | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -189,10 +190,16 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
     if (!file) return;
     setErrorMsg(null);
     setIsCompressing(true);
+    setVideoStage('compressing');
     setVideoUploadPct(0);
     try {
-      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct), {
+      const res = await processPostVideoFile(file, undefined, {
         fastMode: isVerified,
+        isVerified,
+        onStage: (stage, pct) => {
+          setVideoStage(stage);
+          setVideoUploadPct(pct);
+        },
       });
       photos.forEach((p) => {
         if (!p.isNew) {
@@ -206,6 +213,7 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
       setErrorMsg(err?.message || 'Failed to upload video file');
     } finally {
       setIsCompressing(false);
+      setVideoStage(null);
       setVideoUploadPct(null);
       e.target.value = '';
     }
@@ -475,7 +483,11 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
               <div className="flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 <span>
-                  {videoUploadPct !== null ? `Uploading video... ${videoUploadPct}%` : 'Compressing media...'}
+                  {videoUploadPct !== null
+                    ? videoStage === 'compressing'
+                      ? `Compressing video under 2 MB... ${videoUploadPct}%`
+                      : `Uploading video... ${videoUploadPct}%`
+                    : 'Compressing media...'}
                 </span>
               </div>
               {videoUploadPct !== null && (
@@ -563,7 +575,9 @@ export const EditPostModal: React.FC<EditPostModalProps> = ({ post, isOpen, onCl
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-purple-900/40"
             >
               <VideoIcon className="w-4 h-4 text-blue-500" />
-              <span className="hidden sm:inline">{t('video')}</span>
+              <span className="hidden sm:inline">
+                {t('video')} ({isVerified ? '40s' : '15s'})
+              </span>
             </button>
           </div>
 

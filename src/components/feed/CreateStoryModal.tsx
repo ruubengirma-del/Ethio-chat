@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { compressImage, processChatVideoFile } from '../../lib/mediaCompression';
+import { compressImage, processStoryVideoFile } from '../../lib/mediaCompression';
 import { AudienceVisibility, MediaType, Story } from '../../types';
 import { AudienceSelector } from '../common/AudienceSelector';
 import { useBackHandler } from '../../lib/backNavigation';
@@ -51,9 +51,10 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   onClose,
   editStory = null,
 }) => {
-  const { userProfile } = useAuth();
+  const { userProfile, isUserGoldVerified } = useAuth();
   const { t } = useLanguage();
   useBackHandler(isOpen, onClose);
+  const isVerified = isUserGoldVerified(userProfile?.userId);
   const [content, setContent] = useState('');
   const [mediaType, setMediaType] = useState<MediaType>('none');
   const [mediaUrl, setMediaUrl] = useState('');
@@ -67,6 +68,8 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   );
   const [todayCount, setTodayCount] = useState<number>(0);
   const [checkingLimit, setCheckingLimit] = useState<boolean>(false);
+  const [videoStage, setVideoStage] = useState<'compressing' | 'uploading' | null>(null);
+  const [videoPct, setVideoPct] = useState<number | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -149,14 +152,25 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     if (!file) return;
     setErrorMsg(null);
     setIsCompressing(true);
+    setVideoStage('compressing');
+    setVideoPct(0);
     try {
-      const res = await processChatVideoFile(file);
+      const res = await processStoryVideoFile(file, undefined, {
+        fastMode: isVerified,
+        isVerified,
+        onStage: (stage, pct) => {
+          setVideoStage(stage);
+          setVideoPct(pct);
+        },
+      });
       setMediaUrl(res.url);
       setMediaType('video');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to process story video');
     } finally {
       setIsCompressing(false);
+      setVideoStage(null);
+      setVideoPct(null);
       e.target.value = '';
     }
   };
@@ -358,6 +372,29 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
             </>
           )}
 
+          {isCompressing && (
+            <div className="p-3 rounded-2xl bg-[#7560DF]/10 text-[#7560DF] text-xs space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>
+                  {videoPct !== null
+                    ? videoStage === 'compressing'
+                      ? `Compressing video under 2 MB... ${videoPct}%`
+                      : `Uploading video... ${videoPct}%`
+                    : 'Preparing media...'}
+                </span>
+              </div>
+              {videoPct !== null && (
+                <div className="w-full h-1.5 rounded-full bg-[#7560DF]/20 overflow-hidden">
+                  <div
+                    className="h-full bg-[#7560DF] transition-all duration-200"
+                    style={{ width: `${videoPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -401,7 +438,9 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#201c38] text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-200 disabled:opacity-40"
               >
                 <VideoIcon className="w-4 h-4 text-blue-500" />
-                <span>{t('video')}</span>
+                <span>
+                  {t('video')} ({isVerified ? '40s' : '15s'})
+                </span>
               </button>
             </div>
           ) : (

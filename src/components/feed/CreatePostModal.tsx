@@ -76,6 +76,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     null
   );
   const [videoUploadPct, setVideoUploadPct] = useState<number | null>(null);
+  const [videoStage, setVideoStage] = useState<'compressing' | 'uploading' | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -149,22 +150,29 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
     setErrorMsg(null);
     setIsCompressing(true);
+    setVideoStage('compressing');
     setVideoUploadPct(0);
     try {
-      const res = await processPostVideoFile(file, (pct) => setVideoUploadPct(pct), {
+      const res = await processPostVideoFile(file, undefined, {
         fastMode: isVerified,
+        isVerified,
+        onStage: (stage, pct) => {
+          setVideoStage(stage);
+          setVideoUploadPct(pct);
+        },
       });
       setPhotos([]);
       setMediaUrl(res.url);
       setMediaType('video');
       setCompressionStats({
-        orig: res.sizeBytes,
+        orig: res.originalSizeBytes,
         comp: res.sizeBytes,
       });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to upload video file');
     } finally {
       setIsCompressing(false);
+      setVideoStage(null);
       setVideoUploadPct(null);
       e.target.value = '';
     }
@@ -485,14 +493,24 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
           {/* Video Preview */}
           {mediaType === 'video' && mediaUrl && (
-            <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-purple-900/50 bg-slate-50 dark:bg-black/30">
-              <video src={mediaUrl} controls className="w-full max-h-72 object-contain bg-black" />
-              <button
-                onClick={removeAllMedia}
-                className="absolute top-3 right-3 p-1.5 rounded-full bg-slate-900/70 hover:bg-slate-900 text-white backdrop-blur-md transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div className="space-y-2">
+              <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-purple-900/50 bg-slate-50 dark:bg-black/30">
+                <video src={mediaUrl} controls className="w-full max-h-72 object-contain bg-black" />
+                <button
+                  onClick={removeAllMedia}
+                  className="absolute top-3 right-3 p-1.5 rounded-full bg-slate-900/70 hover:bg-slate-900 text-white backdrop-blur-md transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {compressionStats && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/80 text-emerald-300 text-xs font-semibold border border-emerald-500/30">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    Compressed: {formatKB(compressionStats.orig)} → {formatKB(compressionStats.comp)} (&lt;2MB)
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -504,7 +522,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   {compressProgress
                     ? `Optimizing photo ${compressProgress.current} of ${compressProgress.total}...`
                     : videoUploadPct !== null
-                    ? `Uploading video... ${videoUploadPct}%`
+                    ? videoStage === 'compressing'
+                      ? `Compressing video under 2 MB... ${videoUploadPct}%`
+                      : `Uploading video... ${videoUploadPct}%`
                     : 'Validating and preparing media...'}
                 </span>
               </div>
@@ -597,7 +617,9 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-purple-900/40 transition-colors"
             >
               <VideoIcon className="w-4 h-4 text-blue-500" />
-              <span className="hidden sm:inline">{t('video')}</span>
+              <span className="hidden sm:inline">
+                {t('video')} ({isVerified ? '40s' : '15s'})
+              </span>
             </button>
           </div>
 

@@ -1231,7 +1231,9 @@ function extractCloudinaryPublicIdFromUrl(rawUrl: string): {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') return null;
-    const match = parsed.pathname.match(/\/(image|video)\/upload\/(?:v\d+\/)?(ethio_chat\/[a-zA-Z0-9_\/-]+)(?:\.[a-zA-Z0-9]+)?$/);
+    const match = parsed.pathname.match(
+      /\/(image|video)\/upload\/(?:[a-zA-Z0-9_,:-]+\/)*(?:v\d+\/)?(ethio_chat\/[a-zA-Z0-9_\/-]+)(?:\.[a-zA-Z0-9]+)?$/
+    );
     if (!match) return null;
     return {
       resourceType: match[1] as 'image' | 'video',
@@ -1270,6 +1272,17 @@ app.post('/api/media/cloud-sign', async (req, res) => {
   const scope = CLOUDINARY_ALLOWED_SCOPES.has(rawScope) ? rawScope : 'media';
   const rawType = String(req.body?.resourceType || 'image').trim().toLowerCase();
   const resourceType: 'image' | 'video' = rawType === 'video' ? 'video' : 'image';
+  const rawFileSize = Number(req.body?.fileSize || 0);
+  if (
+    resourceType === 'video' &&
+    (scope === 'post' || scope === 'story' || scope === 'profile_video') &&
+    Number.isFinite(rawFileSize) &&
+    rawFileSize > 2_000_000
+  ) {
+    res.status(400).json({ error: 'Compressed video must be under 2 MB.' });
+    return;
+  }
+
   const safeUid = caller.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'user';
   const timestamp = Math.floor(Date.now() / 1000);
   const folder = `ethio_chat/${scope}`;

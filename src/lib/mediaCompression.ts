@@ -51,9 +51,20 @@ export function deriveCloudinaryThumbUrl(url: string, width = 320, height = 320)
   return url.replace('/image/upload/', `/image/upload/${transform}/`);
 }
 
+export function deriveCloudinaryPlayableVideoUrl(url: string): string {
+  if (!url || typeof url !== 'string') return url;
+  if (!url.startsWith('https://res.cloudinary.com/') || !url.includes('/video/upload/')) {
+    return url;
+  }
+  if (url.includes('/video/upload/f_mp4,')) return url;
+  const transformed = url.replace('/video/upload/', '/video/upload/f_mp4,vc_h264,q_auto:eco/');
+  return transformed.replace(/\.(webm|mov|mkv|avi|3gp|ogv)(\?.*)?$/i, '.mp4$2');
+}
+
 async function getCloudUploadSignature(
   scope: CloudMediaScope,
-  resourceType: 'image' | 'video'
+  resourceType: 'image' | 'video',
+  fileSize?: number
 ): Promise<{
   cloudName: string;
   apiKey: string;
@@ -74,7 +85,11 @@ async function getCloudUploadSignature(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({ scope, resourceType }),
+    body: JSON.stringify({
+      scope,
+      resourceType,
+      ...(typeof fileSize === 'number' && fileSize > 0 ? { fileSize } : {}),
+    }),
   });
   if (!resp.ok) {
     if (resp.status === 503) {
@@ -298,10 +313,306 @@ export async function processVideoFile(file: File): Promise<{
 }
 
 export const MAX_CHAT_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
-export const MAX_POST_VIDEO_BYTES = 790 * 1024 * 1024; // 790 MB
-export const MAX_POST_VIDEO_SECONDS = 30 * 60; // Strictly under 30 minutes (< 1800s)
-export const MAX_PROFILE_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_REGULAR_VIDEO_SECONDS = 15; // Regular users: max 15 seconds
+export const MAX_VERIFIED_VIDEO_SECONDS = 40; // Verified users: max 40 seconds
+export const MAX_COMPRESSED_VIDEO_BYTES = 2_000_000; // Strictly under 2 MB (both decimal & MiB)
+export const MAX_POST_VIDEO_BYTES = 95 * 1024 * 1024; // Raw input allowed before compression
+export const MAX_POST_VIDEO_SECONDS = MAX_VERIFIED_VIDEO_SECONDS;
+export const MAX_PROFILE_VIDEO_BYTES = 50 * 1024 * 1024; // Raw input allowed before compression
 export const MAX_PROFILE_VIDEO_SECONDS = 30; // Strictly up to 30 seconds for Verified profile intro video
+
+function getSupportedRecorderMimeType(): { mimeType: string; ext: string } {
+  const candidates: Array<{ mimeType: string; ext: string }> = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
+    { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
+    { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
+    { mimeType: 'video/webm', ext: 'webm' },
+  ];
+  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported(c.mimeType)) {
+        return c;
+      }
+    }
+  }
+  return { mimeType: 'video/webm', ext: 'webm' };
+}
+
+function makeEven(n: number): number {
+  const rounded = Math.max(2, Math.round(n));
+  return rounded % 2 === 0 ? rounded : rounded - 1;
+}
+
+async function runSingleVideoCompressPass(params: {
+  file: File;
+  durationSec: number;
+  targetBytes: number;
+  maxDimension: number;
+  fps: number;
+  audioBitrate: number;
+  onProgress?: (pct: number) => void;
+}): Promise<File> {
+  const { file, durationSec, targetBytes, maxDimension, fps, audioBitrate, onProgress } = params;
+  const safeDuration = Math.max(1, durationSec);
+  const totalBitsBudget = targetBytes * 8;
+  const rawVideoBitrate = Math.floor(totalBitsBudget / safeDuration - audioBitrate);
+  const videoBitrate = Math.max(110_000, Math.min(1_050_000, rawVideoBitrate));
+  const format = getSupportedRecorderMimeType();
+
+  return new Promise<File>((resolve, reject) => {
+    const video = document.createElement('video');
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.crossOrigin = 'anonymous';
+    const blobUrl = URL.createObjectURL(file);
+    video.src = blobUrl;
+
+    let audioCtx: AudioContext | null = null;
+    let recorder: MediaRecorder | null = null;
+    let rafId = 0;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let finished = false;
+    let canvasStream: MediaStream | null = null;
+
+    const cleanup = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (intervalId) clearInterval(intervalId);
+      if (timeoutId) clearTimeout(timeoutId);
+      try {
+        video.pause();
+      } catch {
+        // ignore
+      }
+      video.src = '';
+      URL.revokeObjectURL(blobUrl);
+      if (canvasStream) {
+        canvasStream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // ignore
+          }
+        });
+      }
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (finished) return;
+      finished = true;
+      try {
+        if (recorder && recorder.state !== 'inactive') recorder.stop();
+      } catch {
+        // ignore
+      }
+      cleanup();
+      reject(err);
+    };
+
+    timeoutId = setTimeout(() => {
+      fail(new Error('Video compression timed out. Please try a shorter or smaller video.'));
+    }, Math.max(25000, Math.ceil(safeDuration * 1800) + 18000));
+
+    video.onerror = () => {
+      fail(new Error('Unable to decode this video for compression.'));
+    };
+
+    video.onloadedmetadata = async () => {
+      try {
+        const srcW = video.videoWidth || 640;
+        const srcH = video.videoHeight || 360;
+        const longest = Math.max(srcW, srcH);
+        const scale = longest > maxDimension ? maxDimension / longest : 1;
+        const outW = makeEven(srcW * scale);
+        const outH = makeEven(srcH * scale);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+          fail(new Error('This browser cannot compress videos automatically. Please pick a video under 2 MB.'));
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        canvasStream = canvas.captureStream(fps);
+        const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+
+        // Silently route audio into MediaRecorder so user does not hear loud playback during compression
+        let playMutedFallback = false;
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtxCtor) {
+          try {
+            audioCtx = new AudioCtxCtor();
+            if (audioCtx.state === 'suspended') {
+              await audioCtx.resume().catch(() => {});
+            }
+            const source = audioCtx.createMediaElementSource(video);
+            const destination = audioCtx.createMediaStreamDestination();
+            source.connect(destination);
+            destination.stream.getAudioTracks().forEach((track) => combinedTracks.push(track));
+          } catch {
+            playMutedFallback = true;
+          }
+        } else {
+          playMutedFallback = true;
+        }
+
+        if (playMutedFallback) {
+          video.muted = true;
+        }
+
+        const combinedStream = new MediaStream(combinedTracks);
+        const chunks: BlobPart[] = [];
+        try {
+          recorder = new MediaRecorder(combinedStream, {
+            mimeType: format.mimeType,
+            videoBitsPerSecond: videoBitrate,
+            audioBitsPerSecond: audioBitrate,
+          });
+        } catch {
+          recorder = new MediaRecorder(combinedStream, {
+            videoBitsPerSecond: videoBitrate,
+          });
+        }
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        recorder.onerror = () => {
+          fail(new Error('Video compression failed while encoding.'));
+        };
+
+        recorder.onstop = () => {
+          if (finished) return;
+          finished = true;
+          const outMime = (recorder?.mimeType || format.mimeType).split(';')[0] || 'video/webm';
+          const outBlob = new Blob(chunks, { type: outMime });
+          const baseName = (file.name || 'video').replace(/\.[^.]+$/, '');
+          const ext = outMime.includes('mp4') ? 'mp4' : 'webm';
+          cleanup();
+          if (outBlob.size === 0) {
+            reject(new Error('Compressed video output was empty. Please try another video.'));
+            return;
+          }
+          resolve(new File([outBlob], `${baseName}.${ext}`, { type: outMime }));
+        };
+
+        const drawFrame = () => {
+          if (finished) return;
+          if (!video.paused && !video.ended) {
+            ctx.drawImage(video, 0, 0, outW, outH);
+            if (onProgress) {
+              const pct = Math.min(99, Math.round((video.currentTime / safeDuration) * 100));
+              onProgress(pct);
+            }
+          }
+          if (!finished) {
+            rafId = requestAnimationFrame(drawFrame);
+          }
+        };
+
+        video.onended = () => {
+          if (onProgress) onProgress(100);
+          setTimeout(() => {
+            try {
+              if (recorder && recorder.state !== 'inactive') recorder.stop();
+            } catch {
+              fail(new Error('Could not finalize compressed video.'));
+            }
+          }, 120);
+        };
+
+        video.currentTime = 0;
+        ctx.drawImage(video, 0, 0, outW, outH);
+        recorder.start(250);
+        rafId = requestAnimationFrame(drawFrame);
+
+        try {
+          await video.play();
+        } catch {
+          video.muted = true;
+          await video.play();
+        }
+
+        // Backup frame pump in case tab throttles requestAnimationFrame
+        intervalId = setInterval(() => {
+          if (!finished && !video.paused && !video.ended) {
+            ctx.drawImage(video, 0, 0, outW, outH);
+          }
+        }, Math.round(1000 / fps));
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error('Video compression failed.'));
+      }
+    };
+  });
+}
+
+/**
+ * Compresses a video file in-browser so the final file is strictly under 2 MB.
+ * If the file is already strictly under 2 MB, returns it unchanged to preserve quality.
+ */
+export async function compressVideoUnder2MB(
+  file: File,
+  durationSec: number,
+  onProgress?: (pct: number) => void
+): Promise<File> {
+  if (file.size < MAX_COMPRESSED_VIDEO_BYTES) {
+    if (onProgress) onProgress(100);
+    return file;
+  }
+
+  // Pass 1: balanced quality targeting ~1.65 MB (headroom below strict 2.00 MB cap)
+  const pass1MaxDim = durationSec > 26 ? 426 : durationSec > 15 ? 540 : 640;
+  const pass1Fps = durationSec > 28 ? 20 : 24;
+  const pass1Audio = durationSec > 25 ? 32_000 : 48_000;
+
+  const first = await runSingleVideoCompressPass({
+    file,
+    durationSec,
+    targetBytes: 1_650_000,
+    maxDimension: pass1MaxDim,
+    fps: pass1Fps,
+    audioBitrate: pass1Audio,
+    onProgress: (p) => onProgress?.(Math.min(90, Math.round(p * 0.9))),
+  });
+
+  if (first.size < MAX_COMPRESSED_VIDEO_BYTES) {
+    onProgress?.(100);
+    return first;
+  }
+
+  // Pass 2: tighter bitrate & smaller resolution if encoder slightly overshot 2 MB
+  const second = await runSingleVideoCompressPass({
+    file,
+    durationSec,
+    targetBytes: 1_200_000,
+    maxDimension: 360,
+    fps: 18,
+    audioBitrate: 32_000,
+    onProgress: (p) => onProgress?.(90 + Math.round(p * 0.1)),
+  });
+
+  if (second.size < MAX_COMPRESSED_VIDEO_BYTES) {
+    onProgress?.(100);
+    return second;
+  }
+
+  const finalMB = (second.size / (1024 * 1024)).toFixed(2);
+  throw new Error(
+    `Video could not be compressed under 2 MB (got ${finalMB} MB). Please choose a shorter or smaller clip.`
+  );
+}
 
 export function getVideoDurationSeconds(file: File): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -462,7 +773,7 @@ export async function deletePersistedVideoMedia(mediaUrl?: string): Promise<void
 
 export async function uploadVideoInChunks(
   file: File,
-  scope: 'chat' | 'post',
+  scope: 'chat' | 'post' | 'story' | 'profile_video',
   onProgress?: (percent: number) => void,
   options?: { fastMode?: boolean }
 ): Promise<{ url: string; sizeBytes: number; mimeType: string }> {
@@ -471,7 +782,7 @@ export async function uploadVideoInChunks(
     try {
       const configured = await isCloudMediaConfigured();
       if (configured && auth.currentUser) {
-        const sign = await getCloudUploadSignature(scope, 'video');
+        const sign = await getCloudUploadSignature(scope, 'video', file.size);
         if (sign) {
           const uploaded = await uploadFileToCloudinaryWithProgress({
             file,
@@ -481,9 +792,9 @@ export async function uploadVideoInChunks(
           });
           if (onProgress) onProgress(100);
           return {
-            url: uploaded.secureUrl,
+            url: deriveCloudinaryPlayableVideoUrl(uploaded.secureUrl),
             sizeBytes: uploaded.bytes || file.size,
-            mimeType: file.type || 'video/mp4',
+            mimeType: 'video/mp4',
           };
         }
       }
@@ -492,12 +803,14 @@ export async function uploadVideoInChunks(
     }
   }
 
+  const fallbackScope: 'chat' | 'post' = scope === 'chat' ? 'chat' : 'post';
+
   const fastMode = Boolean(options?.fastMode);
   const initResp = await fetch('/api/media/upload-init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      scope,
+      scope: fallbackScope,
       fileName: file.name || 'video.mp4',
       mimeType: file.type || 'video/mp4',
       totalSize: file.size,
@@ -556,7 +869,7 @@ export async function uploadVideoInChunks(
     mediaId: uploadId,
     fileName: finalFileName,
     mimeType: resolvedMime,
-    scope,
+    scope: fallbackScope,
     file,
     fastMode,
     onProgress,
@@ -571,42 +884,103 @@ export async function uploadVideoInChunks(
 }
 
 /**
- * Post Video Validation & Upload:
- * - Must be strictly under 30 minutes (< 1800 seconds)
- * - Must not exceed 790 MB
+ * Post Video Validation, Compression & Upload:
+ * - Regular users: max 15 seconds
+ * - Verified users: max 40 seconds
+ * - Automatically compressed so final file is strictly under 2 MB
  */
 export async function processPostVideoFile(
   file: File,
   onProgress?: (percent: number) => void,
-  options?: { fastMode?: boolean }
-): Promise<{ url: string; duration: number; sizeBytes: number; mimeType: string }> {
+  options?: {
+    fastMode?: boolean;
+    isVerified?: boolean;
+    scope?: 'post' | 'story';
+    onStage?: (stage: 'compressing' | 'uploading', percent: number) => void;
+  }
+): Promise<{
+  url: string;
+  duration: number;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  mimeType: string;
+}> {
   if (file.size > MAX_POST_VIDEO_BYTES) {
     const fileMB = (file.size / (1024 * 1024)).toFixed(1);
-    throw new Error(`Video rejected: ${fileMB} MB exceeds the 790 MB maximum limit.`);
+    throw new Error(`Video rejected: ${fileMB} MB is too large to process (max 95 MB raw input).`);
   }
 
+  const isVerified = Boolean(options?.isVerified);
+  const maxSeconds = isVerified ? MAX_VERIFIED_VIDEO_SECONDS : MAX_REGULAR_VIDEO_SECONDS;
   const duration = await getVideoDurationSeconds(file);
-  if (duration >= MAX_POST_VIDEO_SECONDS) {
-    const mins = Math.floor(duration / 60);
-    const secs = Math.round(duration % 60);
+
+  if (duration > maxSeconds + 0.5) {
     throw new Error(
-      `Video rejected: Duration (${mins}m ${secs}s) must be under 30 minutes.`
+      isVerified
+        ? `Verified accounts can post videos up to ${MAX_VERIFIED_VIDEO_SECONDS} seconds (selected: ${Math.round(duration)}s).`
+        : `Regular accounts can post videos up to ${MAX_REGULAR_VIDEO_SECONDS} seconds (selected: ${Math.round(duration)}s). Upgrade to Verified for up to ${MAX_VERIFIED_VIDEO_SECONDS}s!`
     );
   }
 
-  const uploaded = await uploadVideoInChunks(file, 'post', onProgress, options);
+  const originalSizeBytes = file.size;
+  const compressedFile = await compressVideoUnder2MB(file, duration, (pct) => {
+    options?.onStage?.('compressing', pct);
+    onProgress?.(Math.round(pct * 0.6));
+  });
+
+  if (compressedFile.size >= MAX_COMPRESSED_VIDEO_BYTES) {
+    throw new Error('Video must be under 2 MB after compression. Please pick a shorter clip.');
+  }
+
+  const uploaded = await uploadVideoInChunks(
+    compressedFile,
+    options?.scope || 'post',
+    (pct) => {
+      options?.onStage?.('uploading', pct);
+      onProgress?.(60 + Math.round(pct * 0.4));
+    },
+    options
+  );
   return {
     url: uploaded.url,
-    duration: Math.round(duration),
-    sizeBytes: uploaded.sizeBytes,
+    duration: Math.max(1, Math.min(maxSeconds, Math.round(duration))),
+    sizeBytes: compressedFile.size,
+    originalSizeBytes,
     mimeType: uploaded.mimeType,
   };
 }
 
 /**
- * Verified-Only 30-Second Profile Video Validation & Upload:
+ * Story Video Validation, Compression & Upload:
+ * - Regular users: max 15 seconds
+ * - Verified users: max 40 seconds
+ * - Automatically compressed so final file is strictly under 2 MB
+ */
+export async function processStoryVideoFile(
+  file: File,
+  onProgress?: (percent: number) => void,
+  options?: {
+    fastMode?: boolean;
+    isVerified?: boolean;
+    onStage?: (stage: 'compressing' | 'uploading', percent: number) => void;
+  }
+): Promise<{
+  url: string;
+  duration: number;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  mimeType: string;
+}> {
+  return processPostVideoFile(file, onProgress, {
+    ...options,
+    scope: 'story',
+  });
+}
+
+/**
+ * Verified-Only 30-Second Profile Video Validation, Compression & Upload:
  * - Must be <= 30 seconds
- * - Must not exceed 50 MB
+ * - Automatically compressed strictly under 2 MB
  */
 export async function processProfileVideoFile(
   file: File,
@@ -615,7 +989,7 @@ export async function processProfileVideoFile(
 ): Promise<{ url: string; duration: number; sizeBytes: number; mimeType: string }> {
   if (file.size > MAX_PROFILE_VIDEO_BYTES) {
     const fileMB = (file.size / (1024 * 1024)).toFixed(1);
-    throw new Error(`Profile video rejected: ${fileMB} MB exceeds the 50 MB maximum limit.`);
+    throw new Error(`Profile video rejected: ${fileMB} MB exceeds the 50 MB raw input limit.`);
   }
 
   const duration = await getVideoDurationSeconds(file);
@@ -625,13 +999,20 @@ export async function processProfileVideoFile(
     );
   }
 
-  const uploaded = await uploadVideoInChunks(file, 'post', onProgress, {
-    fastMode: options?.fastMode ?? true,
+  const compressedFile = await compressVideoUnder2MB(file, duration, (pct) => {
+    onProgress?.(Math.round(pct * 0.6));
   });
+
+  const uploaded = await uploadVideoInChunks(
+    compressedFile,
+    'profile_video',
+    (pct) => onProgress?.(60 + Math.round(pct * 0.4)),
+    { fastMode: options?.fastMode ?? true }
+  );
   return {
     url: uploaded.url,
     duration: Math.max(1, Math.min(MAX_PROFILE_VIDEO_SECONDS, Math.round(duration))),
-    sizeBytes: uploaded.sizeBytes,
+    sizeBytes: compressedFile.size,
     mimeType: uploaded.mimeType,
   };
 }
