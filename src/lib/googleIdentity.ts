@@ -78,6 +78,12 @@ export function isGisOriginAuthorized(): boolean {
   if (host === 'localhost' || host === '127.0.0.1') return true;
   if (host.endsWith('.firebaseapp.com') || host.endsWith('.web.app')) return true;
   if (host.endsWith('.run.app')) return true;
+  const envEnabled = String(
+    (import.meta as unknown as { env?: Record<string, unknown> }).env?.VITE_GOOGLE_GIS_ENABLED || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (envEnabled === 'true' || envEnabled === '1') return true;
   return false;
 }
 

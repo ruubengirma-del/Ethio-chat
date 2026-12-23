@@ -15,6 +15,7 @@ import {
   isGisOriginAuthorized,
   preloadGoogleIdentity,
   promptInAppGoogleChooser,
+  renderInAppGoogleButton,
 } from '../../lib/googleIdentity';
 import { useBackHandler } from '../../lib/backNavigation';
 import { 
@@ -58,7 +59,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     signUp,
     requestSignUpCode,
     verifySignUpCode,
-    signUpDirectWithFirebaseEmail,
     signInWithGoogle,
     signInWithGoogleCredential,
     savedAccounts,
@@ -98,6 +98,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
   const openedAtRef = useRef(0);
+  const gisButtonRef = useRef<HTMLDivElement | null>(null);
+  const [gisButtonRendered, setGisButtonRendered] = useState(false);
 
   useBackHandler(Boolean(isOpen && showGoogleChooser), () => setShowGoogleChooser(false));
   useBackHandler(Boolean(isOpen && onClose && !showGoogleChooser), () => {
@@ -111,8 +113,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
       void preloadGoogleIdentity();
     } else {
       setShowGoogleChooser(false);
+      setGisButtonRendered(false);
     }
   }, [isOpen]);
+
 
   useEffect(() => {
     if (!isOpen) {
@@ -271,6 +275,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     [t]
   );
 
+  useEffect(() => {
+    if (!showGoogleChooser || !isGisOriginAuthorized()) {
+      setGisButtonRendered(false);
+      return;
+    }
+    let cancelled = false;
+    void preloadGoogleIdentity().then((ready) => {
+      if (cancelled || !ready || !gisButtonRef.current) {
+        if (!cancelled) setGisButtonRendered(false);
+        return;
+      }
+      const rendered = renderInAppGoogleButton(gisButtonRef.current, (idToken) => {
+        setErrorMsg(null);
+        setLoading(true);
+        void signInWithGoogleCredential(idToken)
+          .then(() => {
+            setShowGoogleChooser(false);
+          })
+          .catch((err: any) => {
+            handleGoogleError(err);
+          })
+          .finally(() => {
+            setLoading(false);
+          });
+      });
+      if (!cancelled) setGisButtonRendered(rendered);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showGoogleChooser, signInWithGoogleCredential, handleGoogleError]);
+
   if (!isOpen) return null;
 
   const resetForgotFlow = () => {
@@ -367,45 +403,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
           if (!pwCheck.valid) {
             throw new Error(pwCheck.error || 'Password does not meet security requirements.');
           }
-          try {
-            await requestSignUpCode(cleanUsername, normEmail);
-            setSignupStep('code');
-            setRestoredSignupFromStorage(false);
-            setVerificationCode('');
-            setSuccessMsg(t('signupCodeSentNotice'));
-            savePendingSignupFlow({
-              signupStep: 'code',
-              username: cleanUsername,
-              displayName: displayName.trim(),
-              email: normEmail,
-            });
-          } catch (codeErr: any) {
-            const code = String(codeErr?.code || '');
-            const msg = String(codeErr?.message || '');
-            const isEmailHostBlocked =
-              code === 'SMTP_BLOCKED_ON_HOST' ||
-              code === 'EMAIL_SERVICE_NOT_CONFIGURED' ||
-              msg.includes('SMTP_BLOCKED_ON_HOST') ||
-              msg.includes('EMAIL_SERVICE_NOT_CONFIGURED') ||
-              msg.toLowerCase().includes('timeout');
-            if (!isEmailHostBlocked) {
-              throw codeErr;
-            }
-            // Host blocks outbound SMTP and no HTTPS email API key is set yet:
-            // create the account directly with Firebase Auth + HTTPS email verification link.
-            const directRes = await signUpDirectWithFirebaseEmail(
-              cleanUsername,
-              normEmail,
-              password,
-              displayName || undefined
+          const sendRes = await requestSignUpCode(cleanUsername, normEmail);
+          if (!sendRes?.ok || sendRes.emailSent === false) {
+            throw new Error(
+              'Could not send the 6-digit verification code to your email. Account was not created.'
             );
-            resetSignupFlow();
-            if (directRes.verificationEmailSent) {
-              setSuccessMsg(
-                'Account created! A verification link has been sent to your email.'
-              );
-            }
           }
+          setSignupStep('code');
+          setRestoredSignupFromStorage(false);
+          setVerificationCode('');
+          setSuccessMsg(t('signupCodeSentNotice'));
+          savePendingSignupFlow({
+            signupStep: 'code',
+            username: cleanUsername,
+            displayName: displayName.trim(),
+            email: normEmail,
+          });
         } else {
           if (verificationCode.trim().length < 6) {
             throw new Error('Please enter the 6-digit verification code sent to your email.');
@@ -505,10 +518,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     setLoading(true);
     try {
       // On external domains (like ethio-chat.onrender.com) where the GIS OAuth client
-      // origin isn't allowlisted, go straight through Firebase Auth's authorized handler
-      // inside the click gesture so users never hit "Error 400: origin_mismatch".
+      // origin isn't allowlisted yet, show the in-app saved account sheet first if available
+      // so returning users sign in without opening Chrome; otherwise use Firebase Auth.
       if (!isGisOriginAuthorized()) {
-        if (currentUser && savedAccounts.length > 0) {
+        if (savedAccounts.length > 0) {
           setShowGoogleChooser(true);
           return;
         }
@@ -1184,23 +1197,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => handleDirectGoogleSelectAccount()}
-                className="w-full py-2.5 px-4 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/20 transition-all"
-              >
-                {loading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Mail className="w-4 h-4" />
-                )}
-                <span>
-                  {savedAccounts.length > 0
-                    ? 'Choose another Google email'
-                    : 'Choose Google account'}
-                </span>
-              </button>
+              {isGisOriginAuthorized() && (
+                <div className="flex flex-col items-center justify-center py-1">
+                  <div ref={gisButtonRef} className="w-full flex justify-center min-h-[44px]" />
+                </div>
+              )}
+
+              {(!isGisOriginAuthorized() || !gisButtonRendered) && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDirectGoogleSelectAccount()}
+                  className="w-full py-2.5 px-4 rounded-2xl bg-[#7560DF] hover:bg-[#624ec7] disabled:opacity-60 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-[#7560DF]/20 transition-all"
+                >
+                  {loading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Mail className="w-4 h-4" />
+                  )}
+                  <span>
+                    {savedAccounts.length > 0
+                      ? 'Choose another Google email'
+                      : 'Choose Google account'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}

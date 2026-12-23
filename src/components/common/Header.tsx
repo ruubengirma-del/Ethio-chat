@@ -51,8 +51,12 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="sticky top-0 z-40 bg-white/80 dark:bg-[#120f24]/85 backdrop-blur-md border-b border-slate-200/80 dark:border-purple-950/40 transition-colors">
       <div className="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between gap-2">
-        {/* Brand Logo & Name */}
-        <div className="flex items-center gap-2.5 cursor-pointer group select-none min-w-0">
+        {/* Brand Logo */}
+        <div
+          className="flex items-center cursor-pointer group select-none shrink-0"
+          aria-label="Ethio Chat"
+          title="Ethio Chat"
+        >
           <div className="relative w-10 h-10 rounded-full p-0.5 bg-gradient-to-tr from-[#7560DF] to-[#9E8CF8] shadow-md shadow-[#7560DF]/20 group-hover:scale-105 transition-transform flex items-center justify-center overflow-hidden bg-white shrink-0">
             <img 
               src="/assets/aistudio/20261111_152710_57efcc53.png" 
@@ -62,16 +66,6 @@ export const Header: React.FC<HeaderProps> = ({
                 (e.target as HTMLElement).style.display = 'none';
               }}
             />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="font-extrabold text-base sm:text-lg tracking-tight bg-gradient-to-r from-[#7560DF] via-[#8B78EE] to-[#B09EFC] bg-clip-text text-transparent truncate">
-                {t('appName')}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium hidden sm:block">
-              Facebook × Messenger Experience
-            </p>
           </div>
         </div>
 

@@ -2013,11 +2013,10 @@ app.post('/api/auth/send-signup-code', async (req, res) => {
   if (!emailRes.sent) {
     signupOtpMap.delete(rawEmail);
     const code = emailRes.reason || 'EMAIL_SERVICE_NOT_CONFIGURED';
-    const fallbackAvailable = code === 'SMTP_BLOCKED_ON_HOST' || code === 'EMAIL_SERVICE_NOT_CONFIGURED';
     res.status(503).json({
       ok: false,
       code,
-      fallbackAvailable,
+      fallbackAvailable: false,
       error: getEmailFailureMessage(emailRes.reason, 'Failed to send verification code email.'),
     });
     return;
