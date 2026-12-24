@@ -126,6 +126,7 @@ service cloud.firestore {
           'sharedPostId', 'sharedPostAuthorId', 'sharedPostAuthorName',
           'sharedPostAuthorUsername', 'sharedPostAuthorPhoto',
           'sharedPostContent', 'sharedPostMediaUrl', 'sharedPostMediaType',
+          'replyToMessageId', 'replyToSenderName', 'replyToText',
           'status', 'deletedFor', 'editedAt', 'readBy', 'readAt', 'reactions',
           'expiresAfterSeconds', 'expiresAt', 'createdAt', 'localId'
         ]) &&
@@ -133,7 +134,10 @@ service cloud.firestore {
         data.chatId is string && data.chatId.size() <= 256 &&
         data.senderId is string && data.senderId.size() <= 128 &&
         data.receiverId is string && data.receiverId.size() <= 128 &&
-        data.type in ['text', 'image', 'audio', 'video', 'file', 'post'];
+        data.type in ['text', 'image', 'audio', 'video', 'file', 'post'] &&
+        (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+        (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 100)) &&
+        (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 300));
     }
 
     function isValidTeam(data) {

@@ -298,6 +298,9 @@ export interface ChatMessage {
   sharedPostContent?: string;
   sharedPostMediaUrl?: string;
   sharedPostMediaType?: MediaType;
+  replyToMessageId?: string;
+  replyToSenderName?: string;
+  replyToText?: string;
   status: MessageStatus;
   deletedFor?: string[];
   editedAt?: string;
@@ -334,6 +337,9 @@ export interface OfflineQueuedMessage {
   sharedPostContent?: string;
   sharedPostMediaUrl?: string;
   sharedPostMediaType?: MediaType;
+  replyToMessageId?: string;
+  replyToSenderName?: string;
+  replyToText?: string;
   expiresAfterSeconds?: number;
   timestamp: number;
   retryCount: number;

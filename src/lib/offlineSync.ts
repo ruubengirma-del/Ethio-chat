@@ -141,6 +141,9 @@ export async function syncPendingMessages(): Promise<{ synced: number; failed: n
         ...(item.sharedPostContent !== undefined ? { sharedPostContent: item.sharedPostContent } : {}),
         ...(item.sharedPostMediaUrl ? { sharedPostMediaUrl: item.sharedPostMediaUrl } : {}),
         ...(item.sharedPostMediaType ? { sharedPostMediaType: item.sharedPostMediaType } : {}),
+        ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+        ...(item.replyToSenderName ? { replyToSenderName: item.replyToSenderName } : {}),
+        ...(item.replyToText ? { replyToText: item.replyToText } : {}),
         status: 'sent',
         createdAt: item.expiresAfterSeconds ? sentIso : new Date(item.timestamp).toISOString()
       };

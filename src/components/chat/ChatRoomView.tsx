@@ -86,7 +86,8 @@ import {
   Loader2,
   ZoomIn,
   Maximize2,
-  Eye
+  Eye,
+  Reply
 } from 'lucide-react';
 
 interface ChatRoomViewProps {
@@ -135,8 +136,10 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [showGroupMembers, setShowGroupMembers] = useState(false);
 
-  // Long-press Message Action Menu, Edit, Auto-download & Pre-send Protected Media preview
+  // Long-press Message Action Menu, Reply, Edit, Auto-download & Pre-send Protected Media preview
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [locallyHiddenIds, setLocallyHiddenIds] = useState<Set<string>>(new Set());
   const [deletedSharedPostIds, setDeletedSharedPostIds] = useState<Set<string>>(new Set());
@@ -229,6 +232,53 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const anyFileInputRef = useRef<HTMLInputElement>(null);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setHighlightedMsgId(null);
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, [chatId]);
+
+  const getReplyPreviewText = (msg: ChatMessage): string => {
+    if (msg.type === 'text') return formatRichPreviewText(msg.text).slice(0, 180);
+    if (msg.type === 'image') return '📷 Photo';
+    if (msg.type === 'video') return `🎬 ${msg.fileName || 'Video'}`.slice(0, 180);
+    if (msg.type === 'file') return `📎 ${msg.fileName || 'File'}`.slice(0, 180);
+    if (msg.type === 'post') return `📌 ${msg.sharedPostContent || 'Shared post'}`.slice(0, 180);
+    return '🎤 Voice message';
+  };
+
+  const buildReplyFields = (target: ChatMessage | null) => {
+    if (!target) return {};
+    const senderName = (target.senderDisplayName || target.senderUsername || 'User')
+      .trim()
+      .slice(0, 100);
+    return {
+      replyToMessageId: target.messageId.slice(0, 128),
+      replyToSenderName: senderName,
+      replyToText: getReplyPreviewText(target).slice(0, 180),
+    };
+  };
+
+  const handleStartReply = (msg: ChatMessage) => {
+    setSelectedMessage(null);
+    setEditingMessage(null);
+    setReplyingTo(msg);
+    setTimeout(() => textInputRef.current?.focus(), 60);
+  };
+
+  const scrollToMessage = (messageId?: string) => {
+    if (!messageId) return;
+    const el = document.getElementById(`chat-msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedMsgId(null), 1800);
+  };
 
   const isGroup = Boolean(liveGroupRoom?.isGroup || groupRoom?.isGroup);
   const targetReceiverId = isGroup ? chatId : (recipient?.userId || chatId);
@@ -409,6 +459,9 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           sharedPostContent: q.sharedPostContent,
           sharedPostMediaUrl: q.sharedPostMediaUrl,
           sharedPostMediaType: q.sharedPostMediaType,
+          replyToMessageId: q.replyToMessageId,
+          replyToSenderName: q.replyToSenderName,
+          replyToText: q.replyToText,
           status: 'pending',
           createdAt: new Date(q.timestamp).toISOString(),
           localId: q.localId
@@ -631,6 +684,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
   const handleStartEditMessage = (msg: ChatMessage) => {
     if (!userProfile || msg.senderId !== userProfile.userId || msg.type !== 'text') return;
     setSelectedMessage(null);
+    setReplyingTo(null);
     setEditingMessage(msg);
     setInputText(msg.text);
     setTimeout(() => textInputRef.current?.focus(), 60);
@@ -719,6 +773,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     const text = rawText.trim();
     if (!text || !userProfile || isBlocked || !canPostInRoom) return;
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const replyFields = buildReplyFields(replyingTo);
+    setReplyingTo(null);
 
     if (!isOnline()) {
       queueOfflineMessage({
@@ -730,7 +786,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         senderPhotoURL: userProfile.photoURL,
         receiverId: targetReceiverId,
         type: 'text',
-        text
+        text,
+        ...replyFields
       });
       return;
     }
@@ -746,6 +803,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         receiverId: targetReceiverId,
         type: 'text',
         text,
+        ...replyFields,
         status: 'sent',
         createdAt: new Date().toISOString()
       };
@@ -763,7 +821,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         senderPhotoURL: userProfile.photoURL,
         receiverId: targetReceiverId,
         type: 'text',
-        text
+        text,
+        ...replyFields
       });
     }
   };
@@ -951,6 +1010,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       const expiresAt = draft.expires30s
         ? new Date(Date.now() + 30000).toISOString()
         : undefined;
+      const replyFields = buildReplyFields(replyingTo);
+      setReplyingTo(null);
 
       if (!isOnline()) {
         queueOfflineMessage({
@@ -969,6 +1030,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           ...(draft.mimeType ? { mimeType: draft.mimeType } : {}),
           preventDownload: draft.preventDownload,
           ...(draft.expires30s ? { expiresAfterSeconds: 30 } : {}),
+          ...replyFields,
         });
       } else {
         const msgData: ChatMessage = {
@@ -987,6 +1049,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           ...(draft.mimeType ? { mimeType: draft.mimeType } : {}),
           preventDownload: draft.preventDownload,
           ...(draft.expires30s && expiresAt ? { expiresAfterSeconds: 30, expiresAt } : {}),
+          ...replyFields,
           status: 'sent',
           createdAt: new Date().toISOString(),
         };
@@ -1035,6 +1098,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
       }
 
       const messageId = `msg_file_${Date.now()}`;
+      const replyFields = buildReplyFields(replyingTo);
+      setReplyingTo(null);
       if (!isOnline()) {
         queueOfflineMessage({
           localId: messageId,
@@ -1050,6 +1115,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           fileName: file.name,
           fileSize: file.size,
           mimeType: file.type || 'application/octet-stream',
+          ...replyFields,
         });
       } else {
         const msgData: ChatMessage = {
@@ -1066,6 +1132,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           fileName: file.name,
           fileSize: file.size,
           mimeType: file.type || 'application/octet-stream',
+          ...replyFields,
           status: 'sent',
           createdAt: new Date().toISOString()
         };
@@ -1084,6 +1151,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
     if (!userProfile || isBlocked) return;
     setIsRecordingAudio(false);
     const messageId = `msg_voice_${Date.now()}`;
+    const replyFields = buildReplyFields(replyingTo);
+    setReplyingTo(null);
 
     if (!isOnline()) {
       queueOfflineMessage({
@@ -1097,7 +1166,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
         type: 'audio',
         text: 'Voice note',
         mediaUrl: audioDataUrl,
-        audioDuration: durationSeconds
+        audioDuration: durationSeconds,
+        ...replyFields
       });
     } else {
       try {
@@ -1113,6 +1183,7 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           text: 'Voice note',
           mediaUrl: audioDataUrl,
           audioDuration: durationSeconds,
+          ...replyFields,
           status: 'sent',
           createdAt: new Date().toISOString()
         };
@@ -1130,7 +1201,8 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
           type: 'audio',
           text: 'Voice note',
           mediaUrl: audioDataUrl,
-          audioDuration: durationSeconds
+          audioDuration: durationSeconds,
+          ...replyFields
         });
       }
     }
@@ -1568,7 +1640,14 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
             return (
               <div
                 key={msg.messageId}
-                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                id={`chat-msg-${msg.messageId}`}
+                className={`flex flex-col transition-all duration-300 rounded-2xl ${
+                  isMine ? 'items-end' : 'items-start'
+                } ${
+                  highlightedMsgId === msg.messageId
+                    ? 'ring-2 ring-[#7560DF]/70 bg-[#7560DF]/10 px-1 py-0.5'
+                    : ''
+                }`}
               >
                 {isGroup && !isMine && (
                   <button
@@ -1598,6 +1677,25 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                       : 'px-4 py-2.5 shadow-sm bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
                   }`}
                 >
+                  {/* Clickable Reply Quote Preview */}
+                  {msg.replyToText && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        scrollToMessage(msg.replyToMessageId);
+                      }}
+                      className={`w-full text-left mb-2 px-2.5 py-1.5 rounded-xl text-[11px] border-l-2 transition-opacity hover:opacity-100 ${
+                        isMine
+                          ? 'bg-white/15 border-white/80 text-white/95'
+                          : 'bg-slate-100 dark:bg-[#2a244b] border-[#7560DF] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <p className="font-bold truncate">{msg.replyToSenderName || t('reply')}</p>
+                      <p className="truncate opacity-85">{formatRichPreviewText(msg.replyToText)}</p>
+                    </button>
+                  )}
+
                   {msg.type === 'text' && (
                     pureSticker ? (
                       <div className="flex flex-col items-center">
@@ -2024,36 +2122,57 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                   )}
 
                   <div
-                    className={`flex items-center justify-end gap-1.5 text-[10px] mt-1 ${
-                      isMine ? 'text-white/75' : 'text-slate-400'
+                    className={`flex items-center justify-between gap-3 text-[10px] mt-1.5 pt-1 border-t ${
+                      pureSticker
+                        ? 'border-transparent text-slate-500 dark:text-slate-400'
+                        : isMine
+                        ? 'border-white/15 text-white/80'
+                        : 'border-slate-100 dark:border-purple-900/40 text-slate-400'
                     }`}
                   >
-                    {msg.editedAt && (
-                      <span className="italic opacity-90">({t('editedLabel')})</span>
+                    {canPostInRoom && !isBlocked ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleStartReply(msg);
+                        }}
+                        className="inline-flex items-center gap-0.5 font-semibold hover:underline"
+                      >
+                        <Reply className="w-3 h-3" />
+                        <span>{t('reply')}</span>
+                      </button>
+                    ) : (
+                      <span />
                     )}
-                    <span>{formatMsgTime(msg.createdAt)}</span>
-                    {isMine && (
-                      <>
-                        {isPending ? (
-                          <span title="Pending - Saved locally offline" className="flex items-center text-amber-200">
-                            <Clock className="w-3 h-3 animate-spin" />
-                          </span>
-                        ) : isReadByOther ? (
-                          <span title={t('seenLabel')} className="flex items-center gap-0.5 text-sky-300 font-bold">
-                            <CheckCheck className="w-3.5 h-3.5" />
-                            <span>{t('seenLabel')}</span>
-                          </span>
-                        ) : msg.status === 'sent' ? (
-                          <span title="Sent" className="text-white/80">
-                            <CheckCheck className="w-3.5 h-3.5" />
-                          </span>
-                        ) : (
-                          <span title="Error sending" className="text-rose-300">
-                            <AlertCircle className="w-3.5 h-3.5" />
-                          </span>
-                        )}
-                      </>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      {msg.editedAt && (
+                        <span className="italic opacity-90">({t('editedLabel')})</span>
+                      )}
+                      <span>{formatMsgTime(msg.createdAt)}</span>
+                      {isMine && (
+                        <>
+                          {isPending ? (
+                            <span title="Pending - Saved locally offline" className="flex items-center text-amber-200">
+                              <Clock className="w-3 h-3 animate-spin" />
+                            </span>
+                          ) : isReadByOther ? (
+                            <span title={t('seenLabel')} className="flex items-center gap-0.5 text-sky-300 font-bold">
+                              <CheckCheck className="w-3.5 h-3.5" />
+                              <span>{t('seenLabel')}</span>
+                            </span>
+                          ) : msg.status === 'sent' ? (
+                            <span title="Sent" className="text-white/80">
+                              <CheckCheck className="w-3.5 h-3.5" />
+                            </span>
+                          ) : (
+                            <span title="Error sending" className="text-rose-300">
+                              <AlertCircle className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -2136,6 +2255,18 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 surface="light"
                 compact
               />
+            )}
+
+            {/* Reply Action */}
+            {canPostInRoom && !isBlocked && (
+              <button
+                type="button"
+                onClick={() => handleStartReply(selectedMessage)}
+                className="w-full px-4 py-3 rounded-2xl bg-[#7560DF]/10 dark:bg-[#7560DF]/20 hover:bg-[#7560DF]/20 text-[#7560DF] dark:text-[#B09EFC] font-bold text-sm flex items-center gap-3 transition-colors text-left"
+              >
+                <Reply className="w-4 h-4 shrink-0" />
+                <span>{t('reply')}</span>
+              </button>
             )}
 
             {/* Save / Download action (respects sender preventDownload lock for photos & videos) */}
@@ -2411,6 +2542,26 @@ export const ChatRoomView: React.FC<ChatRoomViewProps> = ({
                 className="p-0.5 rounded-full hover:bg-rose-200/50 dark:hover:bg-rose-900/40 shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {replyingTo && !editingMessage && (
+            <div className="px-4 py-2 bg-[#7560DF]/10 border-b border-[#7560DF]/20 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0 border-l-2 border-[#7560DF] pl-2.5">
+                <p className="font-bold text-[#7560DF] dark:text-[#B09EFC] truncate">
+                  {t('replyingTo')} {replyingTo.senderDisplayName || replyingTo.senderUsername}
+                </p>
+                <p className="text-slate-600 dark:text-slate-300 truncate">
+                  {getReplyPreviewText(replyingTo)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyingTo(null)}
+                className="p-1 rounded-full text-slate-400 hover:text-rose-500 shrink-0"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}

@@ -120,6 +120,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   // Composer & Multi-file (up to 10) attachment state
   const [inputText, setInputText] = useState('');
   const [replyingTo, setReplyingTo] = useState<TeamMessage | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showFilePickerMenu, setShowFilePickerMenu] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<PendingTeamAttachment[]>([]);
   const [preventDownload, setPreventDownload] = useState(false);
@@ -277,6 +279,45 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
+
+  useEffect(() => {
+    setReplyingTo(null);
+    setHighlightedMsgId(null);
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, [team.teamId]);
+
+  const buildTeamReplyFields = (target: TeamMessage | null) => {
+    if (!target) return {};
+    const preview =
+      target.type === 'text'
+        ? formatRichPreviewText(target.text).slice(0, 180)
+        : target.type === 'image'
+        ? '📷 Photo'
+        : target.type === 'video'
+        ? `🎬 ${target.fileName || 'Video'}`.slice(0, 180)
+        : target.type === 'audio'
+        ? '🎤 Voice message'
+        : `📄 ${target.fileName || 'PDF'}`.slice(0, 180);
+    return {
+      replyToMessageId: target.messageId.slice(0, 128),
+      replyToSenderName: (target.senderDisplayName || target.senderUsername || 'Member')
+        .trim()
+        .slice(0, 100),
+      replyToText: preview,
+    };
+  };
+
+  const scrollToTeamMessage = (messageId?: string) => {
+    if (!messageId) return;
+    const el = document.getElementById(`team-msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedMsgId(null), 1800);
+  };
 
   // Live tick for 30sec ephemeral media countdowns
   useEffect(() => {
@@ -610,16 +651,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     try {
       const now = new Date().toISOString();
       const batch = writeBatch(db);
-      const replyFields = replyingTo
-        ? {
-            replyToMessageId: replyingTo.messageId,
-            replyToSenderName: replyingTo.senderDisplayName,
-            replyToText:
-              replyingTo.type === 'text'
-                ? replyingTo.text.slice(0, 180)
-                : replyingTo.fileName || replyingTo.type.toUpperCase(),
-          }
-        : {};
+      const replyFields = buildTeamReplyFields(replyingTo);
 
       let snippet = trimmedText;
 
@@ -725,6 +757,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     if (!userProfile || !canSendMessages || !stickerToken.trim()) return;
     const now = new Date().toISOString();
     const messageId = `tmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const replyFields = buildTeamReplyFields(replyingTo);
+    setReplyingTo(null);
     const payload: TeamMessage = {
       messageId,
       teamId: liveTeam.teamId,
@@ -734,6 +768,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
       ...(userProfile.photoURL ? { senderPhotoURL: userProfile.photoURL } : {}),
       type: 'text',
       text: stickerToken.trim(),
+      ...replyFields,
       createdAt: now,
     };
     await setDoc(doc(db, 'teams', liveTeam.teamId, 'messages', messageId), payload);
@@ -751,6 +786,8 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
     setIsRecordingAudio(false);
     const now = new Date().toISOString();
     const messageId = `tmsg_voice_${Date.now()}`;
+    const replyFields = buildTeamReplyFields(replyingTo);
+    setReplyingTo(null);
     const payload: TeamMessage = {
       messageId,
       teamId: liveTeam.teamId,
@@ -764,6 +801,7 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
       fileName: `voice_${durationSeconds}s.webm`,
       audioDuration: durationSeconds,
       preventDownload: false,
+      ...replyFields,
       createdAt: now,
     };
     await setDoc(doc(db, 'teams', liveTeam.teamId, 'messages', messageId), payload);
@@ -1351,7 +1389,17 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
             const pureSticker = msg.type === 'text' ? isPureStickerMessage(msg.text) : null;
 
             return (
-              <div key={msg.messageId} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+              <div
+                key={msg.messageId}
+                id={`team-msg-${msg.messageId}`}
+                className={`flex flex-col transition-all duration-300 rounded-2xl ${
+                  isMine ? 'items-end' : 'items-start'
+                } ${
+                  highlightedMsgId === msg.messageId
+                    ? 'ring-2 ring-[#7560DF]/70 bg-[#7560DF]/10 px-1 py-0.5'
+                    : ''
+                }`}
+              >
                 {!isMine && (
                   <button
                     type="button"
@@ -1378,16 +1426,20 @@ export const TeamRoomView: React.FC<TeamRoomViewProps> = ({
                       : 'px-3.5 py-2.5 shadow-xs bg-white dark:bg-[#1f1b38] text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-purple-950/40 rounded-bl-sm'
                   }`}
                 >
-                  {/* Reply Quote Preview */}
+                  {/* Clickable Reply Quote Preview */}
                   {msg.replyToText && (
-                    <div
-                      className={`mb-2 px-2.5 py-1.5 rounded-xl text-[11px] ${
-                        isMine ? 'bg-white/15 text-white/90' : 'bg-slate-100 dark:bg-[#2a244b] text-slate-600 dark:text-slate-300'
+                    <button
+                      type="button"
+                      onClick={() => scrollToTeamMessage(msg.replyToMessageId)}
+                      className={`w-full text-left mb-2 px-2.5 py-1.5 rounded-xl text-[11px] border-l-2 transition-opacity hover:opacity-100 ${
+                        isMine
+                          ? 'bg-white/15 border-white/80 text-white/95'
+                          : 'bg-slate-100 dark:bg-[#2a244b] border-[#7560DF] text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <p className="font-bold truncate">{msg.replyToSenderName || 'Reply'}</p>
+                      <p className="font-bold truncate">{msg.replyToSenderName || t('reply')}</p>
                       <p className="truncate opacity-85">{formatRichPreviewText(msg.replyToText)}</p>
-                    </div>
+                    </button>
                   )}
 
                   {/* TEXT */}
